@@ -1,4 +1,4 @@
-export type Role = 'farmer' | 'collector';
+export type Role = 'farmer' | 'collector' | 'buyer' | 'impact';
 
 export type Zone = 'Central' | 'East' | 'West';
 
@@ -12,15 +12,47 @@ export type RequestStatus = 'pending' | 'scheduled' | 'collected';
 
 export type WeightUnit = 'كجم' | 'طن';
 
+export type PileMoisture = 'dry' | 'green';
+
+export type PileCleanliness = 'clean' | 'mixed';
+
+export interface PileGrade {
+  moisture: PileMoisture;
+  cleanliness: PileCleanliness;
+  /** Optional photo data URL or sample preset id ('sample-dry-clean' | 'sample-dry-mixed' | 'sample-green-mixed') */
+  photoPreset?: 'sample-dry-clean' | 'sample-dry-mixed' | 'sample-green-mixed';
+  photoDataUrl?: string;
+}
+
 export interface GateOption {
   id: 'oasis' | 'east' | 'west';
   farmLabel: string;
   shortLabel: string;
   roadLabel: string;
   zone: Zone;
-  x: number;
-  y: number;
+  /** Real Liwa Oasis GPS latitude */
+  lat: number;
+  /** Real Liwa Oasis GPS longitude */
+  lng: number;
   recommended?: boolean;
+}
+
+export interface BuyOrder {
+  id: string;
+  buyerNameAr: string;
+  buyerNameEn: string;
+  facilityAr: string;
+  facilityEn: string;
+  targetKg: number;
+  fulfilledKg: number;
+  payoutPerTonneAed: number;
+  acceptedMoisture: PileMoisture[];
+  acceptedCleanliness: PileCleanliness[];
+  deadlineAr: string;
+  deadlineEn: string;
+  tier: 'municipal' | 'industrial' | 'premium';
+  notesAr: string;
+  notesEn: string;
 }
 
 export interface PickupRequest {
@@ -28,20 +60,30 @@ export interface PickupRequest {
   farmLabel: string;
   roadLabel: string;
   zone: Zone;
-  x: number;
-  y: number;
+  /** Real Liwa Oasis GPS latitude */
+  lat: number;
+  /** Real Liwa Oasis GPS longitude */
+  lng: number;
   window: TimeWindow;
   pickupDateLabel: string;
+  guaranteedLatestDateAr: string;
+  guaranteedLatestDateEn: string;
   pruningDate?: PruningDate;
   quantityMode: 'palms' | 'pile';
   palmCount?: number;
   pileSize?: PileSize;
+  grade: PileGrade;
   status: RequestStatus;
-  sampleFeeAed: number;
+  /** Farmer pays AED 0 (buyer or municipal partner funds pickup) */
+  farmerFeeAed: number;
   defaultSampleWeightKg: number;
   collectedAmount?: number;
   collectedUnit?: WeightUnit;
   intendedDestination?: string;
+  buyOrderId?: string;
+  submittedAtIso?: string;
+  scheduledAtIso?: string;
+  collectedAtIso?: string;
   isDemoCompletedExample?: boolean;
   fixtureOrder: number;
 }
@@ -52,15 +94,21 @@ export interface FarmerDraft {
   palmCountInput: string;
   pileSize: PileSize;
   pruningDate: PruningDate;
+  grade: PileGrade;
   window: TimeWindow;
   step: 1 | 2 | 3;
   returnToReview: boolean;
+  /** Editable self-haul distance assumption (km each way) */
+  selfHaulOneWayKm: number;
+  /** Editable self-haul rate (AED/km) */
+  selfHaulRateAedPerKm: number;
 }
 
 export interface RouteState {
   stopIds: string[];
   window: TimeWindow;
   zone: Zone;
+  buyOrderId: string;
   destination: string;
   confirmed: boolean;
   isAllStops?: boolean;

@@ -1,7 +1,8 @@
-import { Check, Compass, MapPin } from 'lucide-react';
-import liwaMapImg from '../assets/liwa-map.jpg';
+import { useEffect, useRef } from 'react';
+import L from 'leaflet';
+import { Compass } from 'lucide-react';
+import { LIWA_DEPOT } from '../data/fixtures';
 import {
-  ZONE_LABELS_I18N,
   formatStopCount,
   getGateText,
   getRequestFarmLabel,
@@ -23,43 +24,104 @@ interface CollectorMapProps {
   requests: PickupRequest[];
   selectedId: string | null;
   onSelectRequest: (id: string) => void;
-  /** Ordered IDs of currently suggested or active route stops */
   routeStopIds?: string[];
   routeMode?: 'none' | 'suggested' | 'active';
   routeWindow?: TimeWindow;
   routeEconomics?: RouteEconomics;
-  /** Numbered badges map: requestId -> 1-based number */
   pinNumbers: Record<string, number>;
-  /** Called when tapping a dimmed/excluded pin during route suggestion */
   onExcludedPinTap?: (req: PickupRequest) => void;
-  /** IDs that are currently dimmed (e.g., not in suggested route) */
   dimmedIds?: Set<string>;
 }
 
-/** Real Liwa Oasis cropped map background (bundled locally, zero runtime network calls) */
-function LiwaMapBackground({ zoomed = false }: { zoomed?: boolean }) {
-  return (
-    <>
-      <img
-        src={liwaMapImg}
-        alt=""
-        aria-hidden="true"
-        draggable={false}
-        className={`absolute inset-0 h-full w-full object-cover select-none pointer-events-none ${
-          zoomed ? 'scale-[1.06]' : ''
-        }`}
-      />
-      {/* Subtle warm sand wash so pins and dashed route lines pop crisply */}
-      <div
-        aria-hidden="true"
-        className="absolute inset-0 pointer-events-none bg-gradient-to-b from-[#FAF4E8]/15 via-transparent to-[#EFE2C9]/20"
-      />
-    </>
-  );
-}
+const OSM_TILE_URL = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+const OSM_ATTR = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 
+/** Real OpenStreetMap Gate Picker centered on Liwa Oasis */
 export function GatePickerMap({ lang, gates, selectedGateId, onSelectGate }: GatePickerMapProps) {
-  const dir = lang === 'ar' ? 'rtl' : 'ltr';
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const markersLayerRef = useRef<L.LayerGroup | null>(null);
+
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = L.map(containerRef.current, {
+      center: [23.128, 53.78],
+      zoom: 10,
+      zoomControl: true,
+      scrollWheelZoom: false,
+    });
+
+    L.tileLayer(OSM_TILE_URL, {
+      attribution: OSM_ATTR,
+      maxZoom: 17,
+    }).addTo(map);
+
+    markersLayerRef.current = L.layerGroup().addTo(map);
+    mapRef.current = map;
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+      markersLayerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const layer = markersLayerRef.current;
+    if (!map || !layer) return;
+
+    layer.clearLayers();
+
+    gates.forEach((gate) => {
+      const isSelected = gate.id === selectedGateId;
+      const gText = getGateText(gate.id, lang);
+
+      const icon = L.divIcon({
+        className: 'liwa-custom-pin',
+        html: `
+          <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);cursor:pointer;">
+            <div style="
+              width:${isSelected ? '34px' : '28px'};
+              height:${isSelected ? '34px' : '28px'};
+              border-radius:9999px;
+              background:${isSelected ? '#1F6B43' : '#FFFDF8'};
+              color:${isSelected ? '#FFFFFF' : '#183526'};
+              border:2.5px solid ${isSelected ? '#FFFFFF' : '#1F6B43'};
+              box-shadow:0 3px 10px rgba(24,53,38,0.32);
+              display:flex;align-items:center;justify-content:center;
+              font-weight:800;font-size:12px;
+            ">●</div>
+            <span style="
+              margin-top:3px;
+              padding:2px 7px;
+              border-radius:9999px;
+              background:${isSelected ? '#183526' : 'rgba(255,253,248,0.95)'};
+              color:${isSelected ? '#FAF7F0' : '#183526'};
+              border:1px solid ${isSelected ? '#183526' : '#DFD2BC'};
+              font-size:11px;font-weight:700;white-space:nowrap;
+              box-shadow:0 1px 4px rgba(0,0,0,0.16);
+            ">${gText.mapPinLabel}</span>
+          </div>
+        `,
+        iconSize: [0, 0],
+      });
+
+      const marker = L.marker([gate.lat, gate.lng], {
+        icon,
+        zIndexOffset: isSelected ? 500 : 100,
+      }).addTo(layer);
+
+      marker.on('click', () => onSelectGate(gate.id));
+    });
+
+    const selected = gates.find((g) => g.id === selectedGateId);
+    if (selected) {
+      map.panTo([selected.lat, selected.lng], { animate: true, duration: 0.35 });
+    }
+  }, [gates, selectedGateId, lang, onSelectGate]);
+
   return (
     <div
       className="relative w-full h-56 sm:h-64 rounded-2xl overflow-hidden border border-[#DFD2BC] bg-[#EFE2C9] shadow-inner"
@@ -67,74 +129,25 @@ export function GatePickerMap({ lang, gates, selectedGateId, onSelectGate }: Gat
       role="region"
       aria-label={
         lang === 'ar'
-          ? 'خريطة توضيحية لاختيار بوابة المزرعة في ليوا'
-          : 'Illustrative map of Liwa to choose farm gate'
+          ? 'خريطة ليوا الحقيقية (OpenStreetMap) لاختيار بوابة المزرعة'
+          : 'Real Liwa Oasis OpenStreetMap to choose farm gate'
       }
     >
-      <LiwaMapBackground zoomed />
+      <div ref={containerRef} className="w-full h-full z-0" />
 
-      {/* Subtle zone labels */}
-      <span className="pointer-events-none absolute top-[11%] left-[12%] text-[11px] font-medium text-[#7C684C]/85 bg-[#F7F1E4]/75 px-2 py-0.5 rounded-full">
-        {ZONE_LABELS_I18N[lang].West}
-      </span>
-      <span className="pointer-events-none absolute top-[11%] left-[44%] text-[11px] font-medium text-[#7C684C]/85 bg-[#F7F1E4]/75 px-2 py-0.5 rounded-full">
-        {ZONE_LABELS_I18N[lang].Central}
-      </span>
-      <span className="pointer-events-none absolute top-[11%] right-[8%] text-[11px] font-medium text-[#7C684C]/85 bg-[#F7F1E4]/75 px-2 py-0.5 rounded-full">
-        {ZONE_LABELS_I18N[lang].East}
-      </span>
-
-      {/* Illustrative map badge */}
+      {/* Real OSM Coordinates Badge */}
       <div
-        dir={dir}
-        className="pointer-events-none absolute bottom-2.5 right-2.5 z-10 inline-flex items-center gap-1.5 rounded-full bg-[#183526]/85 px-2.5 py-1 text-[11px] font-medium text-[#FAF7F0] backdrop-blur-xs"
+        dir={lang === 'ar' ? 'rtl' : 'ltr'}
+        className="pointer-events-none absolute bottom-6 right-2.5 z-[400] inline-flex items-center gap-1.5 rounded-full bg-[#183526]/90 px-2.5 py-1 text-[11px] font-medium text-[#FAF7F0] backdrop-blur-xs shadow-xs"
       >
         <Compass className="w-3.5 h-3.5 text-[#A7D7B8]" />
-        <span>{lang === 'ar' ? 'خريطة توضيحية · ليوا' : 'Illustrative map · Liwa'}</span>
+        <span>{lang === 'ar' ? 'واحة ليوا · إحداثيات حقيقية (OSM)' : 'Liwa Oasis · Real GPS (OSM)'}</span>
       </div>
-
-      {/* Tappable gate pins */}
-      {gates.map((gate) => {
-        const isSelected = gate.id === selectedGateId;
-        const gateText = getGateText(gate.id, lang);
-        return (
-          <button
-            key={gate.id}
-            type="button"
-            onClick={() => onSelectGate(gate.id)}
-            style={{ left: `${gate.x}%`, top: `${gate.y}%` }}
-            aria-pressed={isSelected}
-            aria-label={`${gateText.farmLabel} — ${gateText.roadLabel}`}
-            className={`group absolute -translate-x-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex flex-col items-center justify-center transition-transform duration-150 ${
-              isSelected ? 'z-20 scale-105' : 'z-10 hover:scale-105'
-            }`}
-          >
-            <span
-              className={`relative flex items-center justify-center w-9 h-9 rounded-full border-2 shadow-md transition-colors ${
-                isSelected
-                  ? 'bg-[#1F6B43] border-white text-white ring-4 ring-[#1F6B43]/25'
-                  : 'bg-[#FFFDF8] border-[#1F6B43]/70 text-[#183526] group-hover:bg-[#E6F2EB]'
-              }`}
-            >
-              <MapPin className="w-4 h-4" />
-            </span>
-            <span
-              dir={dir}
-              className={`pointer-events-none absolute top-full mt-0.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold shadow-sm border ${
-                isSelected
-                  ? 'bg-[#183526] text-white border-[#183526]'
-                  : 'bg-white/95 text-[#183526] border-[#DFD2BC]'
-              }`}
-            >
-              {gateText.mapPinLabel}
-            </span>
-          </button>
-        );
-      })}
     </div>
   );
 }
 
+/** Real OpenStreetMap Collector Map with Liwa farms, Tadweer depot, and road-estimated route polyline */
 export function CollectorMap({
   lang,
   requests,
@@ -148,225 +161,250 @@ export function CollectorMap({
   onExcludedPinTap,
   dimmedIds,
 }: CollectorMapProps) {
-  const dir = lang === 'ar' ? 'rtl' : 'ltr';
-  const orderedRoutePoints = routeStopIds
-    .map((id) => requests.find((r) => r.id === id))
-    .filter((r): r is PickupRequest => Boolean(r));
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<L.Map | null>(null);
+  const layerRef = useRef<L.LayerGroup | null>(null);
 
-  const polylinePoints = orderedRoutePoints.map((r) => `${r.x},${r.y}`).join(' ');
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return;
+
+    const map = L.map(containerRef.current, {
+      center: [23.126, 53.785],
+      zoom: 11,
+      zoomControl: true,
+      scrollWheelZoom: true,
+    });
+
+    L.tileLayer(OSM_TILE_URL, {
+      attribution: OSM_ATTR,
+      maxZoom: 17,
+    }).addTo(map);
+
+    layerRef.current = L.layerGroup().addTo(map);
+    mapRef.current = map;
+
+    const handleResize = () => map.invalidateSize();
+    window.addEventListener('resize', handleResize);
+
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      map.remove();
+      mapRef.current = null;
+      layerRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const layer = layerRef.current;
+    if (!map || !layer) return;
+
+    layer.clearLayers();
+
+    // 1. Tadweer Liwa Compost Plant depot pin
+    const depotIcon = L.divIcon({
+      className: 'liwa-depot-pin',
+      html: `
+        <div style="display:flex;flex-direction:column;align-items:center;transform:translate(-50%,-50%);">
+          <div style="
+            padding:3px 8px;
+            border-radius:8px;
+            background:#183526;
+            color:#FAF7F0;
+            border:2px solid #7BE0A4;
+            font-size:10.5px;font-weight:800;white-space:nowrap;
+            box-shadow:0 2px 8px rgba(0,0,0,0.28);
+          ">★ ${lang === 'ar' ? LIWA_DEPOT.nameAr : LIWA_DEPOT.nameEn}</div>
+        </div>
+      `,
+      iconSize: [0, 0],
+    });
+    L.marker([LIWA_DEPOT.lat, LIWA_DEPOT.lng], {
+      icon: depotIcon,
+      interactive: false,
+      zIndexOffset: 200,
+    }).addTo(layer);
+
+    // 2. Route polyline: Depot -> ordered stops -> Depot
+    if (routeMode !== 'none' && routeStopIds.length >= 1) {
+      const orderedStops = routeStopIds
+        .map((id) => requests.find((r) => r.id === id))
+        .filter((r): r is PickupRequest => Boolean(r));
+
+      if (orderedStops.length >= 1) {
+        const latlngs: L.LatLngExpression[] = [
+          [LIWA_DEPOT.lat, LIWA_DEPOT.lng],
+          ...orderedStops.map((s) => [s.lat, s.lng] as L.LatLngExpression),
+          [LIWA_DEPOT.lat, LIWA_DEPOT.lng],
+        ];
+
+        L.polyline(latlngs, {
+          color: routeMode === 'active' ? '#183526' : '#1F6B43',
+          weight: routeMode === 'active' ? 4 : 3.5,
+          dashArray: routeMode === 'active' ? undefined : '8 6',
+          opacity: 0.9,
+        }).addTo(layer);
+
+        const bounds = L.latLngBounds(latlngs);
+        map.fitBounds(bounds, { padding: [46, 46], maxZoom: 13 });
+      }
+    }
+
+    // 3. Farm pins
+    const routeSet = new Set(routeStopIds);
+
+    requests.forEach((req) => {
+      const isSelected = req.id === selectedId;
+      const isDimmed = Boolean(dimmedIds?.has(req.id));
+      const isCollected = req.status === 'collected';
+      const isInRoute = routeSet.has(req.id);
+      const pinNum = pinNumbers[req.id];
+      const farmLabel = getRequestFarmLabel(req, lang);
+
+      let bg = '#FFFFFF';
+      let fg = '#183526';
+      let border = '#1F6B43';
+
+      if (isCollected) {
+        bg = '#0F766E';
+        fg = '#FFFFFF';
+        border = '#FFFFFF';
+      } else if (isSelected) {
+        bg = '#183526';
+        fg = '#FFFFFF';
+        border = '#FFFFFF';
+      } else if (isInRoute) {
+        bg = '#1F6B43';
+        fg = '#FFFFFF';
+        border = '#FFFFFF';
+      }
+
+      const labelHtml = isCollected ? '✓' : pinNum ? String(pinNum) : '•';
+
+      const icon = L.divIcon({
+        className: 'liwa-farm-pin',
+        html: `
+          <div style="
+            display:flex;flex-direction:column;align-items:center;
+            transform:translate(-50%,-50%);
+            opacity:${isDimmed ? '0.45' : '1'};
+            cursor:pointer;
+          ">
+            <div style="
+              width:${isSelected ? '36px' : '30px'};
+              height:${isSelected ? '36px' : '30px'};
+              border-radius:9999px;
+              background:${bg};
+              color:${fg};
+              border:2.5px solid ${border};
+              box-shadow:0 3px 10px rgba(24,53,38,0.3);
+              display:flex;align-items:center;justify-content:center;
+              font-weight:800;font-size:12.5px;
+            ">${labelHtml}</div>
+            ${
+              isSelected || (isInRoute && !isDimmed)
+                ? `<span style="
+                    margin-top:2px;padding:1.5px 6px;border-radius:9999px;
+                    background:${isSelected ? '#183526' : 'rgba(255,253,248,0.95)'};
+                    color:${isSelected ? '#FAF7F0' : '#183526'};
+                    border:1px solid ${isSelected ? '#183526' : '#DFD2BC'};
+                    font-size:10.5px;font-weight:700;white-space:nowrap;
+                    box-shadow:0 1px 4px rgba(0,0,0,0.16);
+                  ">${farmLabel}</span>`
+                : ''
+            }
+          </div>
+        `,
+        iconSize: [0, 0],
+      });
+
+      const marker = L.marker([req.lat, req.lng], {
+        icon,
+        zIndexOffset: isSelected ? 700 : isInRoute ? 450 : isDimmed ? 50 : 250,
+      }).addTo(layer);
+
+      marker.on('click', () => {
+        if (isDimmed && onExcludedPinTap) {
+          onExcludedPinTap(req);
+        } else {
+          onSelectRequest(req.id);
+        }
+      });
+    });
+  }, [
+    requests,
+    selectedId,
+    routeStopIds,
+    routeMode,
+    pinNumbers,
+    dimmedIds,
+    lang,
+    onSelectRequest,
+    onExcludedPinTap,
+  ]);
+
+  const dir = lang === 'ar' ? 'rtl' : 'ltr';
 
   return (
     <div
-      className="relative w-full h-full min-h-[260px] rounded-2xl overflow-hidden border border-[#DFD2BC] bg-[#EFE2C9] shadow-inner"
+      className="relative w-full h-[300px] sm:h-[360px] lg:h-full lg:min-h-[540px] rounded-2xl overflow-hidden border border-[#DFD2BC] bg-[#EFE2C9] shadow-xs"
       dir="ltr"
       role="region"
       aria-label={
         lang === 'ar'
-          ? 'خريطة توضيحية لطلبات جمع السعف في ليوا'
-          : 'Illustrative map of palm frond pickup requests in Liwa'
+          ? 'خريطة واحة ليوا الحقيقية لطلبات الجمع (OpenStreetMap)'
+          : 'Real Liwa Oasis OpenStreetMap of pickup requests'
       }
     >
-      <LiwaMapBackground />
+      <div ref={containerRef} className="w-full h-full z-0" />
 
-      {/* Subtle zone labels */}
-      <span className="pointer-events-none absolute top-3 left-[10%] text-[11px] font-semibold text-[#7A6548]/85 bg-[#F8F2E6]/80 px-2.5 py-0.5 rounded-full">
-        {ZONE_LABELS_I18N[lang].West}
-      </span>
-      <span className="pointer-events-none absolute top-3 left-[44%] text-[11px] font-semibold text-[#7A6548]/85 bg-[#F8F2E6]/80 px-2.5 py-0.5 rounded-full">
-        {ZONE_LABELS_I18N[lang].Central}
-      </span>
-      <span className="pointer-events-none absolute top-3 right-[8%] text-[11px] font-semibold text-[#7A6548]/85 bg-[#F8F2E6]/80 px-2.5 py-0.5 rounded-full">
-        {ZONE_LABELS_I18N[lang].East}
-      </span>
-
-      {/* Dashed connecting route line */}
-      {orderedRoutePoints.length >= 2 && (
-        <svg
-          viewBox="0 0 100 100"
-          preserveAspectRatio="none"
-          className="absolute inset-0 h-full w-full pointer-events-none z-10"
-          aria-hidden="true"
-        >
-          {/* Soft halo under dashed line */}
-          <polyline
-            points={polylinePoints}
-            fill="none"
-            stroke="#FFFFFF"
-            strokeWidth="2.1"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity="0.7"
-          />
-          <polyline
-            points={polylinePoints}
-            fill="none"
-            stroke={routeMode === 'active' ? '#185736' : '#1F6B43'}
-            strokeWidth="1.2"
-            strokeDasharray="2.4 1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      )}
-
-      {/* Route overlay badge when suggesting or active */}
-      {routeMode !== 'none' && orderedRoutePoints.length > 0 && (
+      {/* Top Route Status Pill */}
+      {routeMode !== 'none' && routeStopIds.length > 0 && (
         <div
           dir={dir}
-          className="pointer-events-none absolute top-11 right-3 z-20 inline-flex items-center gap-2 flex-wrap rounded-xl bg-[#183526]/92 px-3 py-1.5 text-xs font-medium text-white shadow-md backdrop-blur-xs"
+          className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-[400] max-w-[92%] rounded-full bg-[#183526]/92 text-[#FAF7F0] px-3.5 py-1.5 text-xs font-semibold shadow-md flex items-center gap-2 flex-wrap justify-center backdrop-blur-xs"
         >
-          <span className="inline-block w-2 h-2 rounded-full bg-[#7BE0A4]" />
+          <span className="w-2 h-2 rounded-full bg-[#7BE0A4] shrink-0" />
           <span>
             {routeMode === 'suggested'
               ? lang === 'ar'
-                ? 'مسار توضيحي مقترح'
-                : 'Illustrative route'
+                ? 'مسار مقترح'
+                : 'Suggested route'
               : lang === 'ar'
-                ? 'مساري التوضيحي'
-                : 'My route'}{' '}
-            · {formatStopCount(orderedRoutePoints.length, lang)}
+                ? 'مسارك النشط'
+                : 'Active route'}
           </span>
-          {routeEconomics && routeEconomics.payoutAed > 0 && (
-            <span className="rounded-md bg-[#1F6B43] px-1.5 py-0.5 text-[11px] font-bold text-[#E6F8EC]">
-              {lang === 'ar'
-                ? `${formatNumber(routeEconomics.payoutAed)} د.إ · صافي ~${formatNumber(routeEconomics.netAed)} د.إ`
-                : `AED ${formatNumber(routeEconomics.payoutAed)} · net ~AED ${formatNumber(routeEconomics.netAed)}`}
-            </span>
+          <span aria-hidden="true">·</span>
+          <span>{formatStopCount(routeStopIds.length, lang)}</span>
+          {routeWindow && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="bidi-ltr">{routeWindow}</span>
+            </>
           )}
-          {routeWindow && !routeEconomics && (
-            <span className="bidi-ltr text-[11px] text-[#C8E8D4] font-semibold">{routeWindow}</span>
+          {routeEconomics && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="bidi-ltr text-[#A7E6BE] font-bold">
+                ~{formatNumber(routeEconomics.distanceKm)} km
+              </span>
+            </>
           )}
         </div>
       )}
 
-      {/* Illustrative map badge */}
+      {/* Bottom Map Attribution / Real GPS Badge */}
       <div
         dir={dir}
-        className="pointer-events-none absolute bottom-2.5 right-2.5 z-20 inline-flex items-center gap-1.5 rounded-full bg-[#183526]/85 px-2.5 py-1 text-[11px] font-medium text-[#FAF7F0] backdrop-blur-xs"
+        className="pointer-events-none absolute bottom-6 right-2.5 z-[400] inline-flex items-center gap-1.5 rounded-full bg-[#183526]/88 px-2.5 py-1 text-[11px] font-medium text-[#FAF7F0] backdrop-blur-xs"
       >
         <Compass className="w-3.5 h-3.5 text-[#A7D7B8]" />
-        <span>{lang === 'ar' ? 'خريطة توضيحية' : 'Illustrative map'}</span>
-      </div>
-
-      {/* Legend pill (bottom-left) */}
-      <div
-        dir={dir}
-        className="pointer-events-none absolute bottom-2.5 left-2.5 z-20 hidden sm:inline-flex items-center gap-3 rounded-full bg-white/90 border border-[#DFD2BC] px-3 py-1 text-[11px] text-[#183526] shadow-xs"
-      >
-        <span className="inline-flex items-center gap-1">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#1F6B43]" />
-          {lang === 'ar' ? 'قيد الانتظار / المسار' : 'Pending / Route'}
-        </span>
-        <span className="inline-flex items-center gap-1">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#0F766E]" />
-          {lang === 'ar' ? 'مكتمل' : 'Completed'}
+        <span>
+          {lang === 'ar'
+            ? 'خريطة ليوا الحقيقية (OSM) · مسافات بالإحداثيات'
+            : 'Real Liwa Map (OSM) · GPS distances'}
         </span>
       </div>
-
-      {/* Stop pins */}
-      {requests.map((req) => {
-        const isSelected = req.id === selectedId;
-        const isCompleted = req.status === 'collected';
-        const isDimmed = dimmedIds?.has(req.id) ?? false;
-        const pinNum = pinNumbers[req.id];
-        const routeIdx = routeStopIds.indexOf(req.id);
-        const isInRoute = routeIdx !== -1;
-        const farmLabel = getRequestFarmLabel(req, lang);
-
-        const handleClick = () => {
-          if (isDimmed && onExcludedPinTap) {
-            onExcludedPinTap(req);
-            return;
-          }
-          onSelectRequest(req.id);
-        };
-
-        return (
-          <button
-            key={req.id}
-            type="button"
-            onClick={handleClick}
-            style={{ left: `${req.x}%`, top: `${req.y}%` }}
-            aria-pressed={isSelected}
-            aria-label={`${farmLabel} (${req.id}) — ${
-              isCompleted
-                ? lang === 'ar'
-                  ? 'مكتمل'
-                  : 'Completed'
-                : req.status === 'scheduled'
-                  ? lang === 'ar'
-                    ? 'ضمن المسار'
-                    : 'Scheduled'
-                  : lang === 'ar'
-                    ? 'معلق'
-                    : 'Pending'
-            }`}
-            className={`group absolute -translate-x-1/2 -translate-y-1/2 min-w-[44px] min-h-[44px] flex flex-col items-center justify-center transition-all duration-150 ${
-              isSelected
-                ? 'z-30 scale-110'
-                : isInRoute
-                  ? 'z-20'
-                  : isDimmed
-                    ? 'z-10 opacity-45 hover:opacity-80'
-                    : 'z-15 hover:scale-105'
-            }`}
-          >
-            <span
-              className={`relative flex items-center justify-center w-8 h-8 sm:w-9 sm:h-9 rounded-full border-2 text-xs font-bold shadow-md transition-colors ${
-                isCompleted
-                  ? isSelected
-                    ? 'bg-[#0F766E] border-white text-white ring-4 ring-[#0F766E]/30'
-                    : 'bg-[#0F766E] border-white text-white'
-                  : isSelected
-                    ? 'bg-[#183526] border-white text-white ring-4 ring-[#1F6B43]/35'
-                    : isInRoute
-                      ? 'bg-[#1F6B43] border-white text-white ring-2 ring-[#1F6B43]/30'
-                      : 'bg-[#FFFDF8] border-[#1F6B43] text-[#183526] group-hover:bg-[#E6F2EB]'
-              }`}
-            >
-              {isCompleted ? (
-                <Check className="w-4 h-4 stroke-[2.75]" />
-              ) : (
-                <span className="bidi-ltr">{pinNum ?? '•'}</span>
-              )}
-            </span>
-
-            {/* Compact payout badge below non-completed pins */}
-            {!isCompleted && !isDimmed && (
-              <span
-                dir={dir}
-                className={`pointer-events-none absolute top-full -mt-0.5 whitespace-nowrap rounded-full px-1.5 py-[1px] text-[9.5px] font-bold shadow-xs border ${
-                  isSelected
-                    ? 'bg-[#1F6B43] text-white border-[#183526]'
-                    : 'bg-[#E6F2EB]/95 text-[#183526] border-[#B2D4BF]'
-                }`}
-              >
-                {lang === 'ar' ? (
-                  <>
-                    <span className="bidi-ltr">{req.sampleFeeAed}</span> د.إ
-                  </>
-                ) : (
-                  <span className="bidi-ltr">AED {req.sampleFeeAed}</span>
-                )}
-              </span>
-            )}
-
-            {/* Label pill for selected, route stops, or DF-108 (pointer-events-none & positioned outside hit box so nearby pins stay tappable on phone) */}
-            {(isSelected || isInRoute || req.id === 'DF-108') && !isDimmed && (
-              <span
-                dir={dir}
-                className={`pointer-events-none absolute bottom-full mb-0.5 whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold shadow-sm border ${
-                  isSelected
-                    ? 'bg-[#183526] text-white border-[#183526]'
-                    : 'bg-white/95 text-[#183526] border-[#D8CBB4]'
-                }`}
-              >
-                {farmLabel}
-              </span>
-            )}
-          </button>
-        );
-      })}
     </div>
   );
 }

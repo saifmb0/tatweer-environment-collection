@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   Calendar,
+  Camera,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -10,19 +12,28 @@ import {
   Clock,
   Flame,
   Info,
+  Leaf,
   MapPin,
   Pencil,
+  ShieldCheck,
   Sparkles,
   Trees,
   Truck,
+  Users,
 } from 'lucide-react';
 import {
   FARMER_GATES,
+  GUARANTEED_LATEST_DATE_AR,
+  GUARANTEED_LATEST_DATE_EN,
+  MIN_DISPATCH_STOPS,
   PRUNING_DATE_OPTIONS,
   SAMPLE_COSTS,
   TIME_SLOTS,
+  getPhotoPresetForGrade,
 } from '../data/fixtures';
 import {
+  CLEANLINESS_I18N,
+  MOISTURE_I18N,
   PILE_SIZE_I18N,
   ZONE_LABELS_I18N,
   getGateText,
@@ -31,10 +42,11 @@ import {
   translateValidationError,
   type Lang,
 } from '../i18n';
-import type { FarmerDraft, PileSize } from '../types';
+import type { FarmerDraft, PileCleanliness, PileMoisture, PileSize } from '../types';
 import { formatAnnualRangeKg, formatNumber, parsePositiveInteger } from '../utils/arabicNumbers';
 import { PalmFrondIllustration, PileSizeIllustration } from './Illustrations';
 import { GatePickerMap } from './LiwaMap';
+import { PilePhotoThumb } from './PilePhotoThumb';
 
 interface FarmerFlowProps {
   lang: Lang;
@@ -49,6 +61,7 @@ const PALM_PRESETS = [10, 20, 30, 50] as const;
 export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting }: FarmerFlowProps) {
   const [showCalcDetail, setShowCalcDetail] = useState(false);
   const [showCostDetails, setShowCostDetails] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isAr = lang === 'ar';
   const selectedGate = FARMER_GATES.find((g) => g.id === draft.gateId) ?? FARMER_GATES[0];
@@ -58,8 +71,54 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
   const palmError = translateValidationError(palmValidation.error, lang);
   const isStep2Valid = draft.quantityMode === 'pile' || palmValidation.value !== null;
 
-  const savingsAed = SAMPLE_COSTS.selfHaul - SAMPLE_COSTS.pickup;
+  // Dynamic self-haul cost from editable distance/rate assumptions
+  const selfHaulRoundTripKm = draft.selfHaulOneWayKm * 2;
+  const selfHaulCostAed = Math.round(
+    selfHaulRoundTripKm * draft.selfHaulRateAedPerKm + SAMPLE_COSTS.selfHaulLoadingTimeAed
+  );
+  const savingsAed = selfHaulCostAed - SAMPLE_COSTS.farmerPickupFee;
   const pickupDateLabel = getPickupDateLabel(lang);
+  const guaranteedDateLabel = isAr ? GUARANTEED_LATEST_DATE_AR : GUARANTEED_LATEST_DATE_EN;
+
+  const isPremiumGrade =
+    draft.grade.moisture === 'dry' && draft.grade.cleanliness === 'clean';
+
+  const handleMoistureChange = (moisture: PileMoisture) => {
+    onUpdateDraft({
+      grade: {
+        ...draft.grade,
+        moisture,
+        photoPreset: getPhotoPresetForGrade(moisture, draft.grade.cleanliness),
+      },
+    });
+  };
+
+  const handleCleanlinessChange = (cleanliness: PileCleanliness) => {
+    onUpdateDraft({
+      grade: {
+        ...draft.grade,
+        cleanliness,
+        photoPreset: getPhotoPresetForGrade(draft.grade.moisture, cleanliness),
+      },
+    });
+  };
+
+  const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        onUpdateDraft({
+          grade: {
+            ...draft.grade,
+            photoDataUrl: reader.result,
+          },
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
 
   const handleNext = () => {
     if (draft.step === 1) {
@@ -85,7 +144,7 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
 
   const stepLabels = [
     { num: 1 as const, label: isAr ? 'الموقع' : 'Entrance' },
-    { num: 2 as const, label: isAr ? 'الكمية' : 'Pile' },
+    { num: 2 as const, label: isAr ? 'الكمية والفرز' : 'Pile & grade' },
     { num: 3 as const, label: isAr ? 'الموعد والتكلفة' : 'Window & cost' },
   ];
 
@@ -107,13 +166,13 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
             ? 'التالي: الموعد والتكلفة'
             : 'Next: Window & cost'
         : isAr
-          ? 'إرسال الطلب'
-          : 'Submit request';
+          ? 'إرسال الطلب المجاني'
+          : 'Submit free pickup request';
 
   const BackIcon = isAr ? ChevronRight : ChevronLeft;
 
   return (
-    <div className="mx-auto w-full max-w-[520px] px-4 pt-4 pb-28 sm:pb-12">
+    <div className="mx-auto w-full max-w-[540px] px-4 pt-4 pb-28 sm:pb-12">
       {/* Header with custom palm frond illustration */}
       <header className="flex items-center gap-3.5 mb-5">
         <PalmFrondIllustration className="w-13 h-13 shrink-0" />
@@ -123,8 +182,8 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
           </h1>
           <p className="text-sm text-[#4B6154] mt-0.5">
             {isAr
-              ? 'أرسل طلبك في ثلاث خطوات قصيرة دون الحاجة لتسجيل حساب'
-              : 'Submit your request in three quick steps — no sign-up required'}
+              ? 'جمع مجاني من بوابة المزرعة بتمويل المشتري وتدوير — بدون تسجيل حساب'
+              : 'Free farm-gate pickup funded by buyers & Tadweer — no sign-up required'}
           </p>
         </div>
       </header>
@@ -172,12 +231,12 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
           <div className="space-y-4">
             <div>
               <h2 className="text-lg font-bold text-[#183526]">
-                {isAr ? '1 · اختر بوابة المزرعة' : '1 · Choose the farm entrance'}
+                {isAr ? '1 · اختر بوابة المزرعة في ليوا' : '1 · Choose your Liwa farm entrance'}
               </h2>
               <p className="text-sm text-[#4B6154] mt-0.5">
                 {isAr
-                  ? 'اختر إحدى البوابات التجريبية على الخريطة ليصل إليها الجامع مباشرة.'
-                  : 'Tap one of the example farm gates on the map so the collector knows where to stop.'}
+                  ? 'اختر موقع البوابة على خريطة ليوا الحقيقية (OpenStreetMap) ليصل إليها الجامع مباشرة.'
+                  : 'Pick a gate on the real Liwa Oasis OpenStreetMap so the hauler gets accurate road distances.'}
               </p>
             </div>
 
@@ -250,25 +309,27 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
             <div className="rounded-xl bg-[#FAF7F0] border border-[#E4DAC8] px-3.5 py-2.5 text-xs text-[#4B6154] flex items-center gap-2">
               <Info className="w-4 h-4 text-[#1F6B43] shrink-0" />
               <span>
-                {isAr ? 'الموقع المختار:' : 'Selected gate:'}{' '}
-                <strong className="text-[#183526]">{selectedGateText.farmLabel}</strong> —{' '}
-                {selectedGateText.roadLabel}
+                {isAr ? 'الإحداثيات المختارة:' : 'Selected coordinates:'}{' '}
+                <strong className="text-[#183526]">{selectedGateText.farmLabel}</strong> ·{' '}
+                <span className="bidi-ltr font-mono text-[11px]">
+                  {selectedGate.lat.toFixed(4)}°N, {selectedGate.lng.toFixed(4)}°E
+                </span>
               </span>
             </div>
           </div>
         )}
 
-        {/* STEP 2: DESCRIBE THE PILE */}
+        {/* STEP 2: DESCRIBE THE PILE + PHOTO & QUALITY GRADE */}
         {draft.step === 2 && (
           <div className="space-y-5">
             <div>
               <h2 className="text-lg font-bold text-[#183526]">
-                {isAr ? '2 · صف كمية السعف' : '2 · Describe the pile'}
+                {isAr ? '2 · صف الكمية وصوّر الكومة' : '2 · Describe & grade the pile'}
               </h2>
               <p className="text-sm text-[#4B6154] mt-0.5">
                 {isAr
-                  ? 'اختر عدد النخيل المُقلّم أو حجم الكومة التقريبي وتاريخ التقليم.'
-                  : 'Choose your pruned palm count or approximate pile size, plus the pruning date.'}
+                  ? 'حدّد عدد النخيل أو حجم الكومة، ثم اختر حالة السعف لتوجيهه للمشتري الأنسب قبل خروج الشاحنة.'
+                  : 'Enter palm count or pile size, then add a quick photo & grade so the right buyer matches before dispatch.'}
               </p>
             </div>
 
@@ -403,17 +464,16 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
                       <p className="text-xs leading-relaxed text-[#355041] bg-white/80 rounded-lg p-2.5 border border-[#D4E7DB]">
                         {isAr ? (
                           <>
-                            يستند هذا النطاق التقديري إلى دراسات منشورة في الدولة تذكر أن النخلة الواحدة تنتج
-                            تقريبًا <span className="bidi-ltr font-semibold">15–35</span> كجم من السعف سنويًا
-                            (تختلف القيمة باختلاف المصدر وعمر النخلة). هذا نطاق سنوي إرشادي فقط ولا يمثل الوزن
-                            الفعلي لكومة اليوم.
+                            يستند هذا النطاق التقديري إلى دراسات منشورة في الدولة (معهد مصدر وجامعة الإمارات وجامعة
+                            الشارقة) تذكر أن النخلة الواحدة تنتج تقريبًا{' '}
+                            <span className="bidi-ltr font-semibold">15–35</span> كجم من السعف سنويًا. هذا نطاق سنوي
+                            إرشادي فقط ولا يمثل الوزن الفعلي لكومة اليوم.
                           </>
                         ) : (
                           <>
-                            Based on published UAE studies citing a provisional{' '}
-                            <span className="bidi-ltr font-semibold">15–35</span> kg of fronds per palm per year
-                            (varies by source and tree age). This is an annual reference range, not the measured
-                            weight of today&apos;s pile.
+                            Based on published UAE studies (Masdar Institute, UAEU, Univ. of Sharjah) citing{' '}
+                            <span className="bidi-ltr font-semibold">15–35</span> kg of fronds per palm per year. This
+                            is an annual reference range, not the measured weight of today&apos;s pile.
                           </>
                         )}
                       </p>
@@ -423,7 +483,7 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
               </div>
             )}
 
-            {/* Mode B: Pile Size (Annual estimate hidden!) */}
+            {/* Mode B: Pile Size */}
             {draft.quantityMode === 'pile' && (
               <div
                 className="space-y-2.5"
@@ -466,7 +526,121 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
               </div>
             )}
 
-            {/* Pruning Date Chips (Fixed demo calendar: 14, 15, 16 Dec 2026) */}
+            {/* NEW: PILE PHOTO & QUALITY GRADE (Promised in Milestone 3 testing) */}
+            <div className="pt-3 border-t border-[#EFE7D8] space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-sm font-bold text-[#183526]">
+                  <Camera className="w-4 h-4 text-[#1F6B43]" />
+                  <span>{isAr ? 'صورة الكومة وتصنيف الجودة' : 'Pile photo & quality grade'}</span>
+                </div>
+                <span className="text-[10.5px] rounded-full bg-[#FAF7F0] border border-[#DFD2BC] px-2 py-0.5 text-[#5B7063]">
+                  {isAr ? 'لتوجيهها للمشتري الأنسب' : 'Matches right buyer'}
+                </span>
+              </div>
+
+              <div className="rounded-xl bg-[#FAF7F0] border border-[#E4DAC8] p-3 space-y-3">
+                {/* Grade chips: Moisture + Cleanliness */}
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <div className="text-[11px] font-semibold text-[#5B7063] mb-1.5">
+                      {isAr ? 'حالة الجفاف' : 'Moisture'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['dry', 'green'] as PileMoisture[]).map((m) => {
+                        const active = draft.grade.moisture === m;
+                        return (
+                          <button
+                            key={m}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => handleMoistureChange(m)}
+                            className={`min-h-[38px] rounded-lg border text-xs font-bold transition-colors ${
+                              active
+                                ? 'bg-[#1F6B43] border-[#1F6B43] text-white'
+                                : 'bg-white border-[#DFD2BC] text-[#183526] hover:bg-[#EFE7D8]'
+                            }`}
+                          >
+                            {MOISTURE_I18N[lang][m]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div>
+                    <div className="text-[11px] font-semibold text-[#5B7063] mb-1.5">
+                      {isAr ? 'نقاء الكومة' : 'Cleanliness'}
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(['clean', 'mixed'] as PileCleanliness[]).map((c) => {
+                        const active = draft.grade.cleanliness === c;
+                        return (
+                          <button
+                            key={c}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => handleCleanlinessChange(c)}
+                            className={`min-h-[38px] rounded-lg border text-xs font-bold transition-colors ${
+                              active
+                                ? 'bg-[#1F6B43] border-[#1F6B43] text-white'
+                                : 'bg-white border-[#DFD2BC] text-[#183526] hover:bg-[#EFE7D8]'
+                            }`}
+                          >
+                            {CLEANLINESS_I18N[lang][c]}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Photo preview + upload / sample */}
+                <div className="flex items-center justify-between gap-3 pt-2 border-t border-[#EAE0CF]">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <PilePhotoThumb grade={draft.grade} lang={lang} size="md" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#183526] flex items-center gap-1">
+                        <Leaf className="w-3.5 h-3.5 text-[#1F6B43] shrink-0" />
+                        <span className="truncate">
+                          {MOISTURE_I18N[lang][draft.grade.moisture]} ·{' '}
+                          {CLEANLINESS_I18N[lang][draft.grade.cleanliness]}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#4B6154] mt-0.5 leading-snug">
+                        {isPremiumGrade
+                          ? isAr
+                            ? 'مؤهل لمصنع الألواح وتغليف العطور + مصنع تدوير للسماد'
+                            : 'Matches DesertBoard, Perfume Packaging Pilot & Tadweer Compost'
+                          : isAr
+                            ? 'مؤهل لمصنع تدوير للسماد في ليوا ووحدة الفحم الحيوي'
+                            : 'Matches Tadweer Liwa Compost Plant & Biochar'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="shrink-0">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/*"
+                      capture="environment"
+                      onChange={handlePhotoUpload}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="min-h-[38px] px-2.5 rounded-lg border border-[#C3DFCE] bg-white hover:bg-[#E6F2EB] text-[#1F6B43] text-xs font-bold inline-flex items-center gap-1"
+                    >
+                      <Camera className="w-3.5 h-3.5" />
+                      <span>{draft.grade.photoDataUrl ? (isAr ? 'تغيير' : 'Change') : isAr ? 'إرفاق صورة' : 'Add photo'}</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Pruning Date Chips */}
             <div className="pt-2 border-t border-[#EFE7D8]">
               <div className="flex items-center gap-1.5 text-sm font-semibold text-[#183526] mb-2">
                 <Calendar className="w-4 h-4 text-[#1F6B43]" />
@@ -504,21 +678,21 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
           </div>
         )}
 
-        {/* STEP 3: PICK A WINDOW AND COMPARE COSTS */}
+        {/* STEP 3: PICK A WINDOW AND COMPARE COSTS (FIXED PRICE STORY) */}
         {draft.step === 3 && (
           <div className="space-y-5">
             <div>
               <h2 className="text-lg font-bold text-[#183526]">
-                {isAr ? '3 · اختر الموعد وقارن التكلفة' : '3 · Pick a window & compare costs'}
+                {isAr ? '3 · اختر الموعد وقارن الخيارات' : '3 · Pick a window & compare options'}
               </h2>
               <p className="text-sm text-[#4B6154] mt-0.5">
                 {isAr ? (
                   <>
-                    حدد فترة الجمع المناسبة يوم <strong className="text-[#183526]">{pickupDateLabel}</strong>.
+                    حدد الفترة المفضلة يوم <strong className="text-[#183526]">{pickupDateLabel}</strong>.
                   </>
                 ) : (
                   <>
-                    Choose a pickup slot on <strong className="text-[#183526]">{pickupDateLabel}</strong>.
+                    Choose your preferred slot on <strong className="text-[#183526]">{pickupDateLabel}</strong>.
                   </>
                 )}
               </p>
@@ -571,6 +745,24 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
                   );
                 })}
               </div>
+
+              {/* Pooling threshold + guaranteed latest pickup note */}
+              <div className="rounded-xl bg-[#FEF8EC] border border-[#EED7A7] px-3 py-2 flex items-start gap-2 text-xs text-[#6E4911]">
+                <Users className="w-4 h-4 shrink-0 mt-0.5 text-[#B86B14]" />
+                <span>
+                  {isAr ? (
+                    <>
+                      تنطلق الشاحنة عند اكتمال <strong>{MIN_DISPATCH_STOPS} مزارع مجاورة</strong> لتقليل تكلفة الرحلة،
+                      مع <strong>أقصى موعد مضمون للجمع: {guaranteedDateLabel}</strong>.
+                    </>
+                  ) : (
+                    <>
+                      Trucks dispatch once <strong>{MIN_DISPATCH_STOPS} nearby farms</strong> pool together, with a{' '}
+                      <strong>guaranteed latest pickup by {guaranteedDateLabel}</strong>.
+                    </>
+                  )}
+                </span>
+              </div>
             </div>
 
             {/* Editable Request Summary */}
@@ -591,41 +783,41 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
               </div>
 
               <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[11px] text-[#5B7063]">
-                    {isAr ? 'الكمية وتاريخ التقليم' : 'Quantity & pruning date'}
-                  </div>
-                  <div className="text-sm font-semibold text-[#183526]">
-                    {draft.quantityMode === 'palms' && palmValidation.value !== null ? (
-                      isAr ? (
-                        <>
-                          <span className="bidi-ltr">{palmValidation.value}</span> نخلة
-                          <span className="text-xs font-normal text-[#4B6154]">
-                            {' '}
-                            (تقدير سنوي: <span className="bidi-ltr">{formatAnnualRangeKg(palmValidation.value)}</span> كجم)
-                          </span>
-                        </>
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <PilePhotoThumb grade={draft.grade} lang={lang} size="sm" />
+                  <div className="min-w-0">
+                    <div className="text-[11px] text-[#5B7063]">
+                      {isAr ? 'الكمية والتصنيف' : 'Quantity & grade'}
+                    </div>
+                    <div className="text-sm font-semibold text-[#183526]">
+                      {draft.quantityMode === 'palms' && palmValidation.value !== null ? (
+                        isAr ? (
+                          <>
+                            <span className="bidi-ltr">{palmValidation.value}</span> نخلة
+                          </>
+                        ) : (
+                          <>
+                            <span className="bidi-ltr">{palmValidation.value}</span> palms
+                          </>
+                        )
                       ) : (
-                        <>
-                          <span className="bidi-ltr">{palmValidation.value}</span> palms
-                          <span className="text-xs font-normal text-[#4B6154]">
-                            {' '}
-                            (annual est.: <span className="bidi-ltr">{formatAnnualRangeKg(palmValidation.value)}</span> kg)
-                          </span>
-                        </>
-                      )
-                    ) : (
-                      <span>{PILE_SIZE_I18N[lang][draft.pileSize].title}</span>
-                    )}
-                  </div>
-                  <div className="text-xs text-[#4B6154] mt-0.5">
-                    {isAr ? 'تاريخ التقليم:' : 'Pruned:'} {getPruningDateText(draft.pruningDate, lang)}
+                        <span>{PILE_SIZE_I18N[lang][draft.pileSize].title}</span>
+                      )}
+                      <span className="text-xs font-normal text-[#1F6B43]">
+                        {' '}
+                        · {MOISTURE_I18N[lang][draft.grade.moisture]} /{' '}
+                        {CLEANLINESS_I18N[lang][draft.grade.cleanliness]}
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#4B6154]">
+                      {isAr ? 'تقليم:' : 'Pruned:'} {getPruningDateText(draft.pruningDate, lang)}
+                    </div>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => onUpdateDraft({ step: 2, returnToReview: true })}
-                  className="min-h-[36px] inline-flex items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#1F6B43] hover:bg-[#E6F2EB]"
+                  className="min-h-[36px] shrink-0 inline-flex items-center gap-1 rounded-lg px-2.5 text-xs font-semibold text-[#1F6B43] hover:bg-[#E6F2EB]"
                 >
                   <Pencil className="w-3.5 h-3.5" />
                   <span>{isAr ? 'تعديل' : 'Edit'}</span>
@@ -633,15 +825,17 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
               </div>
             </div>
 
-            {/* Cost Comparison Section */}
+            {/* Cost Comparison Section (Fixed Price Story) */}
             <div className="space-y-3">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
                   <h3 className="text-sm font-bold text-[#183526]">
-                    {isAr ? 'مقارنة التكلفة التوضيحية لنفس الحمولة' : 'Illustrative cost comparison (same load)'}
+                    {isAr ? 'مقارنة خيارات التخلص من السعف' : 'Disposal cost & risk comparison'}
                   </h3>
                   <p className="text-[11px] text-[#5B7063]">
-                    {isAr ? 'أسعار تجريبية توضيحية وليست تسعيرة رسمية' : 'Sample demo prices — not official tariffs'}
+                    {isAr
+                      ? 'الجمع مموّل من المشتري/تدوير · رسوم المطامر معفاة للمزارعين منذ 2018'
+                      : 'Pickup funded by buyer/Tadweer · Abu Dhabi waived farm landfill fees (2018)'}
                   </p>
                 </div>
                 <button
@@ -656,8 +850,8 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
                         ? 'إخفاء الافتراضات'
                         : 'Hide assumptions'
                       : isAr
-                        ? 'عرض الافتراضات'
-                        : 'Show assumptions'}
+                        ? 'تعديل الافتراضات'
+                        : 'Edit assumptions'}
                   </span>
                   {showCostDetails ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
                 </button>
@@ -669,15 +863,15 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
                   <Sparkles className="w-4 h-4 text-[#1F6B43] shrink-0" />
                   <span>
                     {isAr
-                      ? `وفّر ${formatNumber(savingsAed)} درهمًا مقارنة بالنقل الذاتي`
-                      : `Save AED ${formatNumber(savingsAed)} compared with self-haul`}
+                      ? `وفّر ${formatNumber(savingsAed)} درهمًا مقارنة بالنقل الذاتي وتجنّب مخالفات الحرق`
+                      : `Save AED ${formatNumber(savingsAed)} vs. self-haul & avoid burning fines`}
                   </span>
                 </div>
               )}
 
               {/* 3 Options */}
               <div className="space-y-2.5">
-                {/* Pickup (Highlighted) */}
+                {/* Pickup (FREE for farmer — Buyer/Municipal funded) */}
                 <div className="rounded-xl border-2 border-[#1F6B43] bg-[#F4FBF6] p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
@@ -686,31 +880,30 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
                       </span>
                       <div>
                         <div className="font-bold text-sm text-[#183526]">
-                          {isAr ? 'خدمة الجمع (الخيار المحدد)' : 'Pickup service (selected)'}
+                          {isAr ? 'الجمع المجمّع من البوابة (موصى به)' : 'Pooled farm-gate pickup (selected)'}
                         </div>
-                        <span className="text-[11px] text-[#1F6B43] font-medium">
-                          {isAr ? 'من بوابة المزرعة مباشرة' : 'Direct from your farm gate'}
+                        <span className="text-[11px] text-[#1F6B43] font-medium flex items-center gap-1">
+                          <ShieldCheck className="w-3.5 h-3.5" />
+                          <span>
+                            {isAr ? 'يدفع المشتري أو الشريك البلدي تكلفة النقل' : 'Hauling paid by buyer or municipal partner'}
+                          </span>
                         </span>
                       </div>
                     </div>
-                    <div className="text-end">
-                      <div className="text-lg font-bold text-[#183526]">
-                        {isAr ? (
-                          <>
-                            <span className="bidi-ltr">{SAMPLE_COSTS.pickup}</span> درهم
-                          </>
-                        ) : (
-                          <span className="bidi-ltr">AED {SAMPLE_COSTS.pickup}</span>
-                        )}
+                    <div className="text-end shrink-0">
+                      <div className="text-lg font-bold text-[#1F6B43]">
+                        {isAr ? '0 درهم' : 'AED 0'}
                       </div>
-                      <div className="text-[10px] text-[#5B7063]">{isAr ? 'سعر تجريبي' : 'Sample price'}</div>
+                      <div className="text-[10px] font-semibold text-[#1F6B43]">
+                        {isAr ? 'مجاني للمزارع' : 'Free for farmer'}
+                      </div>
                     </div>
                   </div>
                   {showCostDetails && (
                     <p className="mt-2.5 pt-2 border-t border-[#D3E9DB] text-xs text-[#355041]">
                       {isAr
-                        ? 'رسوم ثابتة تجريبية للمزارع لهذه الحمولة (سعر عينة للعرض).'
-                        : 'Illustrative flat farmer fee for this load (demo sample price).'}
+                        ? 'تُغطّى تكلفة الشاحنة والسائق والوقود من طلب شراء تدوير (مصنع ليوا للسماد) أو مشتري الألواح وتغليف العطور.'
+                        : 'Truck, driver, and fuel costs are funded by Tadweer Liwa Compost Plant buy-orders or private board/packaging buyers.'}
                     </p>
                   )}
                 </div>
@@ -724,81 +917,109 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
                       </span>
                       <div>
                         <div className="font-semibold text-sm text-[#183526]">
-                          {isAr ? 'النقل الذاتي' : 'Self-haul'}
+                          {isAr ? 'النقل الذاتي لنقطة التجميع' : 'Self-haul to collection point'}
                         </div>
                         <div className="text-[11px] text-[#5B7063]">
-                          {isAr ? 'توصيل الحمولة بنفسك لنقطة التجميع' : 'Hauling to a collection point yourself'}
+                          {isAr
+                            ? `ذهاب وإياب ${selfHaulRoundTripKm} كم (وقود ووقت، بدون رسوم مطمر)`
+                            : `${selfHaulRoundTripKm} km round trip (fuel & labor, AED 0 landfill fee)`}
                         </div>
                       </div>
                     </div>
-                    <div className="text-end">
+                    <div className="text-end shrink-0">
                       <div className="text-base font-bold text-[#183526]">
                         {isAr ? (
                           <>
-                            <span className="bidi-ltr">{SAMPLE_COSTS.selfHaul}</span> درهم
+                            <span className="bidi-ltr">{formatNumber(selfHaulCostAed)}</span> درهم
                           </>
                         ) : (
-                          <span className="bidi-ltr">AED {SAMPLE_COSTS.selfHaul}</span>
+                          <span className="bidi-ltr">AED {formatNumber(selfHaulCostAed)}</span>
                         )}
                       </div>
-                      <div className="text-[10px] text-[#5B7063]">{isAr ? 'سعر تجريبي' : 'Sample price'}</div>
+                      <div className="text-[10px] text-[#5B7063]">{isAr ? 'تقدير توضيحي' : 'Sample estimate'}</div>
                     </div>
                   </div>
                   {showCostDetails && (
-                    <p className="mt-2.5 pt-2 border-t border-[#EFE7D8] text-xs text-[#4B6154]">
-                      {isAr ? (
-                        <>
-                          افتراض توضيحي: <span className="bidi-ltr font-medium">20</span> كم لكل اتجاه (
-                          <span className="bidi-ltr font-medium">40</span> كم ذهابًا وإيابًا) ×{' '}
-                          <span className="bidi-ltr font-medium">2</span> درهم/كم +{' '}
-                          <span className="bidi-ltr font-medium">5</span> دراهم رسوم لرحلة واحدة.
-                        </>
-                      ) : (
-                        <>
-                          Illustrative assumption: 20 km each way (40 km round trip) × AED 2/km + AED 5 fee for one
-                          trip.
-                        </>
-                      )}
-                    </p>
+                    <div className="mt-2.5 pt-2.5 border-t border-[#EFE7D8] space-y-2.5">
+                      <div className="grid grid-cols-2 gap-2.5 text-xs">
+                        <label className="space-y-1">
+                          <span className="block text-[#4B6154] font-medium">
+                            {isAr ? 'المسافة (كم لكل اتجاه)' : 'One-way distance (km)'}
+                          </span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={100}
+                            value={draft.selfHaulOneWayKm}
+                            onChange={(e) =>
+                              onUpdateDraft({
+                                selfHaulOneWayKm: Math.max(1, Math.min(100, Number(e.target.value) || 1)),
+                              })
+                            }
+                            className="w-full min-h-[36px] rounded-lg border border-[#D8CBB4] px-2.5 font-bold text-[#183526] bg-[#FAF7F0]"
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="block text-[#4B6154] font-medium">
+                            {isAr ? 'تكلفة الكيلومتر (درهم)' : 'Cost per km (AED)'}
+                          </span>
+                          <input
+                            type="number"
+                            min={0.5}
+                            max={10}
+                            step={0.5}
+                            value={draft.selfHaulRateAedPerKm}
+                            onChange={(e) =>
+                              onUpdateDraft({
+                                selfHaulRateAedPerKm: Math.max(0.5, Math.min(10, Number(e.target.value) || 0.5)),
+                              })
+                            }
+                            className="w-full min-h-[36px] rounded-lg border border-[#D8CBB4] px-2.5 font-bold text-[#183526] bg-[#FAF7F0]"
+                          />
+                        </label>
+                      </div>
+                      <p className="text-[11px] text-[#4B6154]">
+                        {isAr
+                          ? 'أعفت أبوظبي المزارعين من رسوم المطامر منذ 2018؛ العائق الحقيقي هو تكلفة الشاحنة والوقود والعمالة.'
+                          : 'Abu Dhabi waived landfill fees for farmers in 2018; the real barrier is truck fuel and loading time.'}
+                      </p>
+                    </div>
                   )}
                 </div>
 
-                {/* Burning (No action button) */}
-                <div className="rounded-xl border border-[#E8DCD4] bg-[#FCF9F6] p-3.5">
+                {/* Open Burning — Fine risk + smoke harm (NOT priced as cheap AED 20!) */}
+                <div className="rounded-xl border border-[#E7C6BC] bg-[#FDF5F3] p-3.5">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className="flex items-center justify-center w-8 h-8 rounded-lg bg-[#F9EAE4] text-[#9A3412]">
+                      <span className="flex items-center justify-center w-8 h-8 rounded-lg bg-[#FCE4DD] text-[#B42318]">
                         <Flame className="w-4 h-4" />
                       </span>
                       <div>
-                        <div className="font-semibold text-sm text-[#183526]">
-                          {isAr ? 'الحرق في المزرعة' : 'Open burning'}
+                        <div className="font-semibold text-sm text-[#7A271A]">
+                          {isAr ? 'الحرق المفتوح في المزرعة' : 'Open burning on farm'}
                         </div>
-                        <div className="text-[11px] text-[#8A4A36]">
-                          {isAr ? 'يسبّب دخانًا ويؤثر سلبًا في جودة الهواء' : 'Produces smoke that harms air quality'}
+                        <div className="text-[11px] text-[#9A3412]">
+                          {isAr
+                            ? 'مخالف للأنظمة · دخان وجسيمات دقيقة تضر بالهواء والصحة'
+                            : 'Fined by inspectors · smoke & PM₂.₅ harm air quality'}
                         </div>
                       </div>
                     </div>
-                    <div className="text-end">
-                      <div className="text-base font-bold text-[#183526]">
-                        {isAr ? (
-                          <>
-                            <span className="bidi-ltr">{SAMPLE_COSTS.burning}</span> درهم
-                          </>
-                        ) : (
-                          <span className="bidi-ltr">AED {SAMPLE_COSTS.burning}</span>
-                        )}
-                      </div>
-                      <div className="text-[10px] text-[#5B7063]">
-                        {isAr ? 'عمالة تقديرية' : 'Labor estimate'}
+                    <div className="text-end shrink-0">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-[#B42318] text-white px-2.5 py-0.5 text-[11px] font-bold">
+                        <AlertTriangle className="w-3 h-3" />
+                        <span>{isAr ? 'خطر غرامة' : 'Fine risk'}</span>
+                      </span>
+                      <div className="text-[10px] text-[#9A3412] mt-0.5">
+                        {isAr ? 'غير قانوني' : 'Penalized'}
                       </div>
                     </div>
                   </div>
                   {showCostDetails && (
-                    <p className="mt-2.5 pt-2 border-t border-[#EFE3DC] text-xs text-[#6B4A3E]">
+                    <p className="mt-2.5 pt-2 border-t border-[#F0D5CD] text-xs text-[#7A271A] leading-relaxed">
                       {isAr
-                        ? 'تكلفة عمالة تقديرية فقط. الحرق يطلق دخانًا وجسيمات دقيقة تؤثر في جودة الهواء المحيط.'
-                        : 'Illustrative labor cost only. Burning releases smoke and particulate matter affecting local air quality.'}
+                        ? 'حرّر المفتشون غرامات على حرق المخلفات الزراعية في مدينة زايد ومحاضر ليوا، كما يطلق الحرق دخانًا وجسيمات PM₂.₅ تضر بالعاملين والتربة المحيطة.'
+                        : 'Inspectors have issued fines for burning farm waste in Madinat Zayed and Mahadir Liwa; burning also releases PM₂.₅ smoke harming workers and local air quality.'}
                     </p>
                   )}
                 </div>
@@ -806,48 +1027,26 @@ export function FarmerFlow({ lang, draft, onUpdateDraft, onSubmit, isSubmitting 
             </div>
           </div>
         )}
-
-        {/* Desktop inline action bar */}
-        <div className="hidden sm:flex items-center gap-3 pt-2 border-t border-[#EFE7D8]">
-          {draft.step > 1 && (
-            <button
-              type="button"
-              onClick={handleBack}
-              className="min-h-[46px] px-4 rounded-xl border border-[#D8CBB4] bg-white text-sm font-semibold text-[#183526] hover:bg-[#FAF7F0] inline-flex items-center gap-1.5"
-            >
-              <BackIcon className="w-4 h-4" />
-              <span>{isAr ? 'رجوع' : 'Back'}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={handleNext}
-            disabled={(draft.step === 2 && !isStep2Valid) || isSubmitting}
-            className="flex-1 min-h-[48px] rounded-xl bg-[#1F6B43] hover:bg-[#185736] disabled:bg-[#9FB7A9] disabled:cursor-not-allowed text-white text-base font-bold shadow-xs transition-colors"
-          >
-            {primaryLabel}
-          </button>
-        </div>
       </section>
 
-      {/* Mobile sticky bottom action bar above safe area */}
-      <div className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-[#FAF7F0]/95 backdrop-blur-md border-t border-[#E4DAC8] px-4 pt-3 pb-safe">
-        <div className="mx-auto max-w-[520px] flex items-center gap-2.5">
+      {/* Bottom Sticky Action Bar */}
+      <div className="fixed sm:static bottom-0 inset-x-0 z-30 bg-[#FAF7F0]/95 sm:bg-transparent backdrop-blur-xs sm:backdrop-blur-none border-t sm:border-t-0 border-[#E4DAC8] px-4 sm:px-0 pt-3 pb-safe sm:mt-4">
+        <div className="mx-auto max-w-[540px] flex items-center gap-2.5">
           {draft.step > 1 && (
             <button
               type="button"
               onClick={handleBack}
-              className="min-h-[48px] px-4 rounded-xl border border-[#D8CBB4] bg-white text-sm font-semibold text-[#183526] inline-flex items-center gap-1"
+              className="min-h-[48px] px-4 rounded-xl border border-[#D8CBB4] bg-white hover:bg-[#F3ECE0] text-[#183526] text-sm font-bold inline-flex items-center justify-center gap-1 transition-colors"
             >
               <BackIcon className="w-4 h-4" />
-              <span>{isAr ? 'رجوع' : 'Back'}</span>
+              <span>{isAr ? 'السابق' : 'Back'}</span>
             </button>
           )}
           <button
             type="button"
             onClick={handleNext}
             disabled={(draft.step === 2 && !isStep2Valid) || isSubmitting}
-            className="flex-1 min-h-[48px] rounded-xl bg-[#1F6B43] active:bg-[#185736] disabled:bg-[#9FB7A9] text-white text-base font-bold shadow-sm transition-colors"
+            className="flex-1 min-h-[48px] rounded-xl bg-[#1F6B43] hover:bg-[#185736] disabled:bg-[#9FB7A9] text-white text-base font-bold shadow-xs transition-colors"
           >
             {primaryLabel}
           </button>

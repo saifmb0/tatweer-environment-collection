@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Banknote,
+  Building2,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -10,16 +12,24 @@ import {
   Fuel,
   Info,
   MapPin,
-  Navigation,
   PackageCheck,
   Route as RouteIcon,
   Sparkles,
   Trash2,
   Truck,
+  Users,
   X,
 } from 'lucide-react';
-import { DEFAULT_DESTINATION } from '../data/fixtures';
 import {
+  DEFAULT_DESTINATION,
+  GUARANTEED_LATEST_DATE_AR,
+  GUARANTEED_LATEST_DATE_EN,
+  MIN_DISPATCH_STOPS,
+  doesGradeMatchOrder,
+} from '../data/fixtures';
+import {
+  CLEANLINESS_I18N,
+  MOISTURE_I18N,
   ZONE_LABELS_I18N,
   formatRequestQuantityI18n,
   formatStopCount,
@@ -29,11 +39,19 @@ import {
   getUnitLabel,
   type Lang,
 } from '../i18n';
-import type { PickupRequest, RouteState, TimeWindow, WeightUnit } from '../types';
+import type { BuyOrder, PickupRequest, RouteState, TimeWindow, WeightUnit } from '../types';
 import { formatNumber } from '../utils/arabicNumbers';
-import { FUEL_AED_PER_KM, STOPS_PER_TRUCK, computeRouteEconomics } from '../utils/routeEconomics';
+import {
+  DRIVER_COST_PER_TRUCK_AED,
+  FUEL_AED_PER_KM,
+  STOPS_PER_TRUCK,
+  TRUCK_OVERHEAD_PER_TRUCK_AED,
+  computeRouteEconomics,
+  getStopWeightKg,
+} from '../utils/routeEconomics';
 import { CollectionSheet } from './CollectionSheet';
 import { CollectorMap } from './LiwaMap';
+import { PilePhotoThumb } from './PilePhotoThumb';
 
 export type CollectorTab = 'pending' | 'route' | 'completed';
 export type WindowFilter = 'all' | TimeWindow;
@@ -41,6 +59,9 @@ export type WindowFilter = 'all' | TimeWindow;
 interface CollectorViewProps {
   lang: Lang;
   requests: PickupRequest[];
+  buyOrders: BuyOrder[];
+  activeBuyOrderId: string;
+  onChangeBuyOrderId: (id: string) => void;
   activeTab: CollectorTab;
   onChangeTab: (tab: CollectorTab) => void;
   windowFilter: WindowFilter;
@@ -74,6 +95,9 @@ interface CollectorViewProps {
 export function CollectorView({
   lang,
   requests,
+  buyOrders,
+  activeBuyOrderId,
+  onChangeBuyOrderId,
   activeTab,
   onChangeTab: setActiveTab,
   windowFilter,
@@ -100,7 +124,11 @@ export function CollectorView({
   const cardRefs = useRef<Record<string, HTMLElement | null>>({});
   const isAr = lang === 'ar';
 
-  // Derived lists
+  const activeBuyOrder = useMemo(
+    () => buyOrders.find((b) => b.id === activeBuyOrderId) ?? buyOrders[0] ?? null,
+    [buyOrders, activeBuyOrderId]
+  );
+
   const pendingRequests = useMemo(() => {
     return requests
       .filter((r) => r.status === 'pending')
@@ -129,12 +157,13 @@ export function CollectorView({
   const isRouteActive = Boolean(route && route.confirmed);
 
   const routeCompletedCount = routeStops.filter((r) => r.status === 'collected').length;
-  const isRouteAllComplete = isRouteActive && routeStops.length > 0 && routeCompletedCount === routeStops.length;
-  const routeEconomics = useMemo(() => computeRouteEconomics(routeStops), [routeStops]);
-  const earnedSoFarAed = useMemo(
-    () => routeStops.filter((s) => s.status === 'collected').reduce((sum, s) => sum + s.sampleFeeAed, 0),
-    [routeStops]
+  const isRouteAllComplete =
+    isRouteActive && routeStops.length > 0 && routeCompletedCount === routeStops.length;
+  const routeEconomics = useMemo(
+    () => computeRouteEconomics(routeStops, activeBuyOrder),
+    [routeStops, activeBuyOrder]
   );
+  const thresholdMet = routeStops.length >= MIN_DISPATCH_STOPS;
 
   useEffect(() => {
     if (isRouteActive) {
@@ -144,12 +173,9 @@ export function CollectorView({
   }, [isRouteActive, setActiveTab]);
 
   useEffect(() => {
-    if (!isSuggesting) {
-      setExcludedReason(null);
-    }
+    if (!isSuggesting) setExcludedReason(null);
   }, [isSuggesting]);
 
-  // Clear stale exclusion text if language toggles
   useEffect(() => {
     setExcludedReason(null);
   }, [lang]);
@@ -196,12 +222,7 @@ export function CollectorView({
 
   const dimmedIds = useMemo(() => {
     const set = new Set<string>();
-    if (isSuggesting && route) {
-      const inRoute = new Set(route.stopIds);
-      requests.forEach((r) => {
-        if (!inRoute.has(r.id)) set.add(r.id);
-      });
-    } else if (isRouteActive && activeTab === 'route' && route) {
+    if ((isSuggesting || (isRouteActive && activeTab === 'route')) && route) {
       const inRoute = new Set(route.stopIds);
       requests.forEach((r) => {
         if (!inRoute.has(r.id)) set.add(r.id);
@@ -221,8 +242,8 @@ export function CollectorView({
       if (req.status === 'collected') {
         setExcludedReason(
           isAr
-            ? `تم استبعاد ${farmLabel} (${req.id}): طلب مكتمل مسبقًا ولا يُدرج في المسار.`
-            : `Excluded ${farmLabel} (${req.id}): already completed and not eligible for routing.`
+            ? `تم استبعاد ${farmLabel} (${req.id}): طلب مكتمل مسبقًا.`
+            : `Excluded ${farmLabel} (${req.id}): already completed.`
         );
         return;
       }
@@ -231,26 +252,26 @@ export function CollectorView({
       if (diffZone && diffWindow) {
         setExcludedReason(
           isAr
-            ? `تم استبعاد ${farmLabel} (${req.id}): تقع في ${ZONE_LABELS_I18N.ar[req.zone]} وموعدها ${req.window} يختلف عن المسار (${ZONE_LABELS_I18N.ar[route.zone]} · ${route.window}).`
-            : `Excluded ${farmLabel} (${req.id}): located in ${ZONE_LABELS_I18N.en[req.zone]} with window ${req.window}, outside this route (${ZONE_LABELS_I18N.en[route.zone]} · ${route.window}).`
+            ? `تم استبعاد ${farmLabel} (${req.id}): تقع في ${ZONE_LABELS_I18N.ar[req.zone]} وموعدها ${req.window} مختلف عن المسار.`
+            : `Excluded ${farmLabel} (${req.id}): in ${ZONE_LABELS_I18N.en[req.zone]} with ${req.window} window.`
         );
       } else if (diffWindow) {
         setExcludedReason(
           isAr
-            ? `تم استبعاد ${farmLabel} (${req.id}): موعدها ${req.window} يختلف عن نافذة المسار المقترح (${route.window}).`
-            : `Excluded ${farmLabel} (${req.id}): its ${req.window} window differs from the suggested route (${route.window}).`
+            ? `تم استبعاد ${farmLabel} (${req.id}): موعدها ${req.window} يختلف عن نافذة المسار (${route.window}).`
+            : `Excluded ${farmLabel} (${req.id}): ${req.window} window differs from route (${route.window}).`
         );
       } else if (diffZone) {
         setExcludedReason(
           isAr
-            ? `تم استبعاد ${farmLabel} (${req.id}): تقع في ${ZONE_LABELS_I18N.ar[req.zone]} خارج منطقة المسار (${ZONE_LABELS_I18N.ar[route.zone]}).`
-            : `Excluded ${farmLabel} (${req.id}): located in ${ZONE_LABELS_I18N.en[req.zone]}, outside the route zone (${ZONE_LABELS_I18N.en[route.zone]}).`
+            ? `تم استبعاد ${farmLabel} (${req.id}): تقع في ${ZONE_LABELS_I18N.ar[req.zone]} خارج منطقة المسار.`
+            : `Excluded ${farmLabel} (${req.id}): in ${ZONE_LABELS_I18N.en[req.zone]}, outside route zone.`
         );
       } else {
         setExcludedReason(
           isAr
             ? `${farmLabel} (${req.id}): غير مدرجة حاليًا في المسار المقترح.`
-            : `${farmLabel} (${req.id}): currently not included in the suggested route.`
+            : `${farmLabel} (${req.id}): not currently in suggested route.`
         );
       }
       return;
@@ -281,7 +302,7 @@ export function CollectorView({
         {/* LIST PANEL */}
         <aside
           aria-label={isAr ? 'قائمة طلبات الجامع' : 'Collector stops list'}
-          className={`flex flex-col rounded-2xl bg-white border border-[#E4DAC8] shadow-xs overflow-hidden lg:w-[410px] xl:w-[430px] lg:shrink-0 transition-all ${
+          className={`flex flex-col rounded-2xl bg-white border border-[#E4DAC8] shadow-xs overflow-hidden lg:w-[430px] xl:w-[450px] lg:shrink-0 transition-all ${
             mobileExpanded ? 'min-h-[62dvh]' : ''
           }`}
         >
@@ -304,7 +325,38 @@ export function CollectorView({
             {mobileExpanded ? <ChevronDown className="w-4 h-4" /> : <ChevronUp className="w-4 h-4" />}
           </button>
 
-          {/* Navigation Tabs */}
+          {/* Active Buy-Order Selector (Demand-Pull) */}
+          <div className="px-3 pt-2.5 pb-2 bg-[#FAF7F0] border-b border-[#EAE0CF] space-y-1">
+            <label
+              htmlFor="collector-buy-order"
+              className="flex items-center justify-between text-[11px] font-bold text-[#4B6154]"
+            >
+              <span className="inline-flex items-center gap-1">
+                <Building2 className="w-3.5 h-3.5 text-[#1F6B43]" />
+                <span>{isAr ? 'طلب الشراء المفعّل (المموّل):' : 'Active Buy-Order (Funder):'}</span>
+              </span>
+              {activeBuyOrder && (
+                <span className="bidi-ltr text-[#1F6B43]">
+                  AED {activeBuyOrder.payoutPerTonneAed}/t
+                </span>
+              )}
+            </label>
+            <select
+              id="collector-buy-order"
+              value={activeBuyOrderId}
+              onChange={(e) => onChangeBuyOrderId(e.target.value)}
+              className="w-full min-h-[36px] rounded-lg border border-[#D8CBB4] bg-white px-2.5 text-xs font-bold text-[#183526]"
+            >
+              {buyOrders.map((bo) => (
+                <option key={bo.id} value={bo.id}>
+                  {bo.id} · {isAr ? bo.buyerNameAr : bo.buyerNameEn} ({(bo.targetKg / 1000).toFixed(1)}t · AED{' '}
+                  {bo.payoutPerTonneAed}/t)
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {/* Navigation Tabs or Suggestion Header */}
           {!isSuggesting ? (
             <div className="p-3 pb-2 border-b border-[#EFE7D8] space-y-2.5">
               <div
@@ -317,7 +369,7 @@ export function CollectorView({
                   role="tab"
                   aria-selected={activeTab === 'pending'}
                   onClick={() => setActiveTab('pending')}
-                  className={`min-h-[40px] rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                  className={`min-h-[38px] rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
                     activeTab === 'pending'
                       ? 'bg-white text-[#183526] shadow-xs'
                       : 'text-[#4B6154] hover:text-[#183526]'
@@ -325,7 +377,7 @@ export function CollectorView({
                 >
                   <span>{isAr ? 'المعلقة' : 'Pending'}</span>
                   <span
-                    className={`bidi-ltr rounded-full px-1.5 py-0.2 text-[11px] font-bold ${
+                    className={`bidi-ltr rounded-full px-1.5 text-[11px] font-bold ${
                       activeTab === 'pending'
                         ? 'bg-[#1F6B43] text-white'
                         : 'bg-[#E2D6C1] text-[#183526]'
@@ -340,7 +392,7 @@ export function CollectorView({
                   role="tab"
                   aria-selected={activeTab === 'route'}
                   onClick={() => setActiveTab('route')}
-                  className={`min-h-[40px] rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                  className={`min-h-[38px] rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
                     activeTab === 'route'
                       ? 'bg-white text-[#183526] shadow-xs'
                       : 'text-[#4B6154] hover:text-[#183526]'
@@ -349,7 +401,7 @@ export function CollectorView({
                   <span>{isAr ? 'مساري' : 'My route'}</span>
                   {isRouteActive && (
                     <span
-                      className={`bidi-ltr rounded-full px-1.5 py-0.2 text-[11px] font-bold ${
+                      className={`bidi-ltr rounded-full px-1.5 text-[11px] font-bold ${
                         isRouteAllComplete
                           ? 'bg-[#0F766E] text-white'
                           : activeTab === 'route'
@@ -367,25 +419,21 @@ export function CollectorView({
                   role="tab"
                   aria-selected={activeTab === 'completed'}
                   onClick={() => setActiveTab('completed')}
-                  className={`min-h-[40px] rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                  className={`min-h-[38px] rounded-lg text-xs sm:text-sm font-bold flex items-center justify-center gap-1.5 transition-colors ${
                     activeTab === 'completed'
                       ? 'bg-white text-[#183526] shadow-xs'
                       : 'text-[#4B6154] hover:text-[#183526]'
                   }`}
                 >
                   <span>{isAr ? 'المكتملة' : 'Done'}</span>
-                  <span className="bidi-ltr rounded-full bg-[#E2D6C1] px-1.5 py-0.2 text-[11px] font-bold text-[#183526]">
+                  <span className="bidi-ltr rounded-full bg-[#E2D6C1] px-1.5 text-[11px] font-bold text-[#183526]">
                     {completedRequests.length}
                   </span>
                 </button>
               </div>
 
-              {/* Filter chips on Pending tab */}
               {activeTab === 'pending' && (
-                <div
-                  className="flex items-center gap-1.5 flex-wrap"
-                  aria-label={isAr ? 'تصفية حسب فترة الجمع' : 'Filter by pickup window'}
-                >
+                <div className="flex items-center gap-1.5 flex-wrap">
                   <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#5B7063] me-1">
                     <Filter className="w-3.5 h-3.5" />
                     {isAr ? 'الفترة:' : 'Window:'}
@@ -404,7 +452,7 @@ export function CollectorView({
                         type="button"
                         aria-pressed={isActive}
                         onClick={() => setWindowFilter(chip.value)}
-                        className={`min-h-[32px] rounded-full px-2.5 text-xs font-semibold border transition-colors ${
+                        className={`min-h-[30px] rounded-full px-2.5 text-xs font-semibold border transition-colors ${
                           isActive
                             ? 'bg-[#183526] border-[#183526] text-white'
                             : 'bg-[#FAF7F0] border-[#DFD2BC] text-[#183526] hover:bg-[#EFE7D8]'
@@ -418,7 +466,6 @@ export function CollectorView({
               )}
             </div>
           ) : (
-            /* Route Suggestion Header */
             <div className="p-3.5 border-b border-[#CBE0D2] bg-[#E6F2EB]/65 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -436,7 +483,7 @@ export function CollectorView({
                 <button
                   type="button"
                   onClick={onCancelSuggestedRoute}
-                  className="min-h-[34px] px-2.5 rounded-lg text-xs font-semibold text-[#4B6154] hover:bg-white/80 inline-flex items-center gap-1"
+                  className="min-h-[32px] px-2.5 rounded-lg text-xs font-semibold text-[#4B6154] hover:bg-white/80 inline-flex items-center gap-1"
                 >
                   <X className="w-3.5 h-3.5" />
                   <span>{isAr ? 'إلغاء' : 'Cancel'}</span>
@@ -448,24 +495,39 @@ export function CollectorView({
                     <>
                       {isAr ? 'كل مناطق ليوا' : 'All Liwa zones'} ·{' '}
                       <strong>{formatStopCount(routeStops.length, lang)}</strong> ·{' '}
-                      {isAr ? 'مرتّبة حسب الأقرب' : 'ordered nearest-first'}
+                      {isAr ? 'مرتّبة بالأقرب (GPS)' : 'nearest-first (GPS)'}
                     </>
                   ) : (
                     <>
                       {isAr ? 'المنطقة:' : 'Zone:'} <strong>{ZONE_LABELS_I18N[lang][route.zone]}</strong> ·{' '}
-                      {isAr ? 'الفترة:' : 'Window:'} <strong className="bidi-ltr">{route.window}</strong> ·{' '}
+                      <strong className="bidi-ltr">{route.window}</strong> ·{' '}
                       <strong>{formatStopCount(routeStops.length, lang)}</strong>
                     </>
                   )}
                 </p>
               )}
-              {routeStops.length === 1 && (
-                <p className="text-[11px] text-[#1F6B43] bg-white/80 rounded-lg px-2.5 py-1.5 border border-[#CBE0D2]">
-                  {isAr
-                    ? 'لا توجد طلبات مجاورة في نفس المنطقة والفترة — يمكنك تأكيد مسار بمحطة واحدة.'
-                    : 'No nearby stops match this zone and window — you can still confirm a one-stop route.'}
-                </p>
-              )}
+
+              {/* Dispatch Threshold Banner (Promised in Milestone 3 testing) */}
+              <div
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2 border ${
+                  thresholdMet
+                    ? 'bg-white/85 border-[#BBDAC7] text-[#1F6B43]'
+                    : 'bg-[#FEF6E7] border-[#F2D5A3] text-[#9A5B13]'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1 font-semibold">
+                  {thresholdMet ? <Users className="w-3.5 h-3.5" /> : <AlertTriangle className="w-3.5 h-3.5" />}
+                  <span>
+                    {thresholdMet
+                      ? isAr
+                        ? `اكتمل نصاب الشاحنة (${routeStops.length}/${MIN_DISPATCH_STOPS}) — مجدٍ للانطلاق`
+                        : `Truck threshold met (${routeStops.length}/${MIN_DISPATCH_STOPS}) — profitable to dispatch`
+                      : isAr
+                        ? `أقل من النصاب (${routeStops.length}/${MIN_DISPATCH_STOPS}) — انتظر الجيران أو انطلق قبل ${GUARANTEED_LATEST_DATE_AR}`
+                        : `Below ${MIN_DISPATCH_STOPS}-stop threshold (${routeStops.length}/${MIN_DISPATCH_STOPS}) — wait or dispatch by ${GUARANTEED_LATEST_DATE_EN}`}
+                  </span>
+                </span>
+              </div>
             </div>
           )}
 
@@ -503,7 +565,7 @@ export function CollectorView({
                 <button
                   type="button"
                   onClick={onOpenFarmerReceipt}
-                  className="w-full min-h-[38px] rounded-lg bg-[#0F766E] hover:bg-[#0D625C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                  className="w-full min-h-[36px] rounded-lg bg-[#0F766E] hover:bg-[#0D625C] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
                 >
                   <Eye className="w-3.5 h-3.5" />
                   <span>{isAr ? 'عرض إيصال المزارع' : 'View farmer receipt'}</span>
@@ -517,40 +579,33 @@ export function CollectorView({
             {/* ROUTE SUGGESTION LIST */}
             {isSuggesting && route && (
               <>
-                {/* Compact Route Payout & Cost Summary */}
+                {/* Full Route Economics Card (Buyer Payout vs Fuel + Driver + Truck) */}
                 <div className="rounded-xl bg-[#FAF7F0] border border-[#DFD2BC] p-3 space-y-2">
                   <div className="grid grid-cols-3 gap-2 text-center">
                     <div className="rounded-lg bg-white border border-[#E6DCCB] px-2 py-1.5">
                       <div className="text-[10.5px] text-[#5B7063] flex items-center justify-center gap-1">
                         <Banknote className="w-3 h-3 text-[#1F6B43]" />
-                        <span>{isAr ? 'المستحق لك' : 'Payout'}</span>
+                        <span>{isAr ? 'عائد المشتري' : 'Buyer payout'}</span>
                       </div>
-                      <div className="text-sm font-bold text-[#183526] mt-0.5">
-                        {isAr ? (
-                          <>
-                            <span className="bidi-ltr">{formatNumber(routeEconomics.payoutAed)}</span> د.إ
-                          </>
-                        ) : (
-                          <span className="bidi-ltr">AED {formatNumber(routeEconomics.payoutAed)}</span>
-                        )}
+                      <div className="text-sm font-bold text-[#183526] mt-0.5 bidi-ltr">
+                        AED {formatNumber(routeEconomics.buyerPayoutAed)}
+                      </div>
+                      <div className="text-[10px] text-[#6B7D72] bidi-ltr">
+                        ~{routeEconomics.estimatedTonnes.toFixed(2)} t
                       </div>
                     </div>
 
                     <div className="rounded-lg bg-white border border-[#E6DCCB] px-2 py-1.5">
                       <div className="text-[10.5px] text-[#5B7063] flex items-center justify-center gap-1">
                         <Fuel className="w-3 h-3 text-[#B86B14]" />
-                        <span>{isAr ? 'الوقود' : 'Est. fuel'}</span>
+                        <span>{isAr ? 'تكلفة التشغيل' : 'Operating cost'}</span>
                       </div>
-                      <div className="text-sm font-bold text-[#183526] mt-0.5">
-                        {isAr ? (
-                          <>
-                            <span className="bidi-ltr">{formatNumber(routeEconomics.fuelCostAed)}</span> د.إ
-                          </>
-                        ) : (
-                          <span className="bidi-ltr">AED {formatNumber(routeEconomics.fuelCostAed)}</span>
-                        )}
+                      <div className="text-sm font-bold text-[#183526] mt-0.5 bidi-ltr">
+                        AED {formatNumber(routeEconomics.totalOperatingCostAed)}
                       </div>
-                      <div className="text-[10px] text-[#6B7D72] bidi-ltr">~{routeEconomics.distanceKm} km</div>
+                      <div className="text-[10px] text-[#6B7D72] bidi-ltr">
+                        {routeEconomics.distanceKm} km (GPS)
+                      </div>
                     </div>
 
                     <div className="rounded-lg bg-white border border-[#E6DCCB] px-2 py-1.5">
@@ -562,47 +617,37 @@ export function CollectorView({
                         {routeEconomics.trucksNeeded}
                       </div>
                       <div className="text-[10px] text-[#6B7D72]">
-                        {isAr ? `حتى ${STOPS_PER_TRUCK} محطات/شاحنة` : `≤${STOPS_PER_TRUCK} stops/truck`}
+                        {isAr ? `حتى ${STOPS_PER_TRUCK} محطات` : `≤${STOPS_PER_TRUCK} stops`}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between text-xs pt-1 border-t border-[#EAE0CF]">
-                    <span className="text-[#4B6154]">
-                      {isAr ? 'صافي العائد التقديري (توضيحي)' : 'Est. net after fuel (demo)'}
+                  {/* Cost Breakdown (Fuel + Driver + Truck) */}
+                  <div className="text-[10.5px] text-[#4B6154] flex items-center justify-between flex-wrap gap-1 pt-1 border-t border-[#EAE0CF]">
+                    <span>
+                      {isAr
+                        ? `وقود ${routeEconomics.fuelCostAed} + سائق ${routeEconomics.driverCostAed} + شاحنة ${routeEconomics.truckOverheadAed} د.إ`
+                        : `Fuel ${routeEconomics.fuelCostAed} + Driver ${routeEconomics.driverCostAed} + Truck ${routeEconomics.truckOverheadAed} AED`}
                     </span>
-                    <strong className="text-[#1F6B43]">
-                      {isAr ? (
-                        <>
-                          <span className="bidi-ltr">{formatNumber(routeEconomics.netAed)}</span> درهم
-                        </>
-                      ) : (
-                        <span className="bidi-ltr">AED {formatNumber(routeEconomics.netAed)}</span>
-                      )}
+                    <strong className={routeEconomics.netAed >= 0 ? 'text-[#1F6B43]' : 'text-[#B42318]'}>
+                      {isAr ? 'الصافي:' : 'Net:'}{' '}
+                      <span className="bidi-ltr">
+                        {routeEconomics.netAed >= 0 ? '+' : ''}AED {formatNumber(routeEconomics.netAed)}
+                      </span>
                     </strong>
                   </div>
                   <p className="text-[10px] text-[#6B7D72]">
                     {isAr
-                      ? `تقدير توضيحي: 35 درهم/محطة · وقود ${FUEL_AED_PER_KM} درهم/كم.`
-                      : `Illustrative: AED 35/stop · fuel AED ${FUEL_AED_PER_KM}/km.`}
+                      ? `المزارع يدفع 0 د.إ · وقود ${FUEL_AED_PER_KM} د.إ/كم · سائق ${DRIVER_COST_PER_TRUCK_AED} د.إ · شاحنة ${TRUCK_OVERHEAD_PER_TRUCK_AED} د.إ.`
+                      : `Farmer pays AED 0 · fuel AED ${FUEL_AED_PER_KM}/km · driver AED ${DRIVER_COST_PER_TRUCK_AED} · truck AED ${TRUCK_OVERHEAD_PER_TRUCK_AED}.`}
                   </p>
                 </div>
-
-                {!route.isAllStops && (
-                  <div className="text-[11px] text-[#5B7063] flex items-center gap-1.5 px-1">
-                    <Info className="w-3.5 h-3.5 text-[#1F6B43] shrink-0" />
-                    <span>
-                      {isAr
-                        ? 'اضغط على أي دبوس باهت في الخريطة لمعرفة سبب استبعاده من التجميع.'
-                        : 'Tap any dimmed pin on the map to see why it was excluded.'}
-                    </span>
-                  </div>
-                )}
 
                 {routeStops.map((stop, idx) => {
                   const isSelected = stop.id === selectedId;
                   const farmLabel = getRequestFarmLabel(stop, lang);
                   const roadLabel = getRequestRoadLabel(stop, lang);
+                  const matchesOrder = !activeBuyOrder || doesGradeMatchOrder(stop.grade, activeBuyOrder);
                   return (
                     <article
                       key={stop.id}
@@ -621,33 +666,40 @@ export function CollectorView({
                           onClick={() => onSelectId(stop.id)}
                           className="flex items-start gap-2.5 text-start flex-1 min-w-0"
                         >
-                          <span className="flex items-center justify-center w-7 h-7 rounded-full bg-[#1F6B43] text-white text-xs font-bold shrink-0 mt-0.5">
+                          <span className="flex items-center justify-center w-6 h-6 rounded-full bg-[#1F6B43] text-white text-xs font-bold shrink-0 mt-0.5">
                             <span className="bidi-ltr">{idx + 1}</span>
                           </span>
+                          <PilePhotoThumb grade={stop.grade} lang={lang} size="sm" />
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 flex-wrap">
                               <span className="font-bold text-sm text-[#183526]">{farmLabel}</span>
-                              <span className="bidi-ltr text-[11px] font-semibold text-[#4B6154] bg-white border border-[#DFD2BC] rounded px-1.5">
+                              <span className="bidi-ltr text-[10.5px] font-semibold text-[#4B6154] bg-white border border-[#DFD2BC] rounded px-1">
                                 {stop.id}
                               </span>
                             </div>
-                            <p className="text-xs text-[#4B6154] mt-0.5">{roadLabel}</p>
-                            <p className="text-xs font-semibold text-[#183526] mt-1">
+                            <p className="text-[11px] text-[#4B6154] truncate">{roadLabel}</p>
+                            <p className="text-xs font-semibold text-[#183526] mt-0.5">
                               {formatRequestQuantityI18n(stop, lang)} ·{' '}
-                              <span className="bidi-ltr">{stop.window}</span>
+                              <span className="text-[#1F6B43]">
+                                {MOISTURE_I18N[lang][stop.grade.moisture]} /{' '}
+                                {CLEANLINESS_I18N[lang][stop.grade.cleanliness]}
+                              </span>
                             </p>
+                            {!matchesOrder && (
+                              <p className="text-[10.5px] text-[#B42318] font-semibold mt-0.5">
+                                {isAr
+                                  ? '⚠ درجة الكومة لا تطابق شرط طلب الشراء — تُحوّل لمصنع السماد'
+                                  : '⚠ Grade does not match buy-order — divert to Tadweer Compost'}
+                              </p>
+                            )}
                           </div>
                         </button>
                         {routeStops.length > 1 && (
                           <button
                             type="button"
                             onClick={() => onRemoveFromSuggestedRoute(stop.id)}
-                            aria-label={
-                              isAr
-                                ? `إزالة ${farmLabel} من المسار المقترح`
-                                : `Remove ${farmLabel} from suggested route`
-                            }
-                            className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-[#7A5248] hover:bg-[#FCECE8]"
+                            aria-label={isAr ? `إزالة ${farmLabel}` : `Remove ${farmLabel}`}
+                            className="min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center text-[#7A5248] hover:bg-[#FCECE8]"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -656,22 +708,6 @@ export function CollectorView({
                     </article>
                   );
                 })}
-
-                {/* Planned destination preview */}
-                <div className="rounded-xl bg-[#FAF7F0] border border-dashed border-[#CBB99B] p-3 flex items-start gap-2.5 text-xs">
-                  <Navigation className="w-4 h-4 text-[#1F6B43] shrink-0 mt-0.5" />
-                  <div>
-                    <span className="text-[#5B7063] block">
-                      {isAr ? 'الوجهة النهائية المخططة' : 'Planned destination'}
-                    </span>
-                    <strong className="text-[#183526]">{getDestinationLabel(route.destination, lang)}</strong>
-                    <span className="block text-[10.5px] text-[#5B7063] mt-0.5">
-                      {isAr
-                        ? 'المشترون المؤهلون: السماد، الألواح، الفحم الحيوي، ودار العطور (شريحة الدعم)'
-                        : 'Eligible buyers: compost, boards, biochar & perfume packaging (subsidy tier)'}
-                    </span>
-                  </div>
-                </div>
               </>
             )}
 
@@ -711,9 +747,10 @@ export function CollectorView({
                   filteredPending.map((req) => {
                     const isSelected = req.id === selectedId;
                     const pinNum = pinNumbers[req.id];
-                    const isNewFarmerReq = req.id === 'DF-108';
+                    const isNewFarmerReq = Number(req.id.replace('DF-', '')) >= 108;
                     const farmLabel = getRequestFarmLabel(req, lang);
                     const roadLabel = getRequestRoadLabel(req, lang);
+                    const matchesOrder = !activeBuyOrder || doesGradeMatchOrder(req.grade, activeBuyOrder);
                     return (
                       <article
                         key={req.id}
@@ -725,14 +762,14 @@ export function CollectorView({
                           type="button"
                           onClick={() => onSelectId(req.id)}
                           aria-pressed={isSelected}
-                          className={`w-full text-start rounded-xl border p-3 transition-colors flex items-start gap-2.5 ${
+                          className={`w-full text-start rounded-xl border p-2.5 transition-colors flex items-start gap-2.5 ${
                             isSelected
                               ? 'bg-[#E6F2EB] border-[#1F6B43] ring-1 ring-[#1F6B43]/30'
                               : 'bg-white border-[#E4DAC8] hover:bg-[#FAF7F0]'
                           }`}
                         >
                           <span
-                            className={`flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold shrink-0 mt-0.5 ${
+                            className={`flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold shrink-0 mt-0.5 ${
                               isSelected
                                 ? 'bg-[#183526] text-white'
                                 : 'bg-[#E6F2EB] text-[#183526] border border-[#BBDAC7]'
@@ -740,6 +777,7 @@ export function CollectorView({
                           >
                             <span className="bidi-ltr">{pinNum}</span>
                           </span>
+                          <PilePhotoThumb grade={req.grade} lang={lang} size="sm" />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center justify-between gap-2">
                               <div className="flex items-center gap-1.5 flex-wrap min-w-0">
@@ -747,37 +785,38 @@ export function CollectorView({
                                   {farmLabel}
                                 </span>
                                 {isNewFarmerReq && (
-                                  <span className="rounded-full bg-[#1F6B43] text-white px-2 py-0.5 text-[10px] font-bold">
+                                  <span className="rounded-full bg-[#1F6B43] text-white px-1.5 py-0.5 text-[10px] font-bold">
                                     {isAr ? 'جديد' : 'New'}
                                   </span>
                                 )}
                               </div>
-                              <span className="bidi-ltr text-[11px] font-semibold text-[#4B6154] bg-[#FAF7F0] border border-[#E4DAC8] rounded px-1.5 shrink-0">
+                              <span className="bidi-ltr text-[10.5px] font-semibold text-[#4B6154] bg-[#FAF7F0] border border-[#E4DAC8] rounded px-1 shrink-0">
                                 {req.id}
                               </span>
                             </div>
-                            <div className="text-xs text-[#4B6154] flex items-center gap-1 mt-0.5 truncate">
-                              <MapPin className="w-3.5 h-3.5 shrink-0 text-[#7A6548]" />
+                            <div className="text-[11px] text-[#4B6154] flex items-center gap-1 mt-0.5 truncate">
+                              <MapPin className="w-3 h-3 shrink-0 text-[#7A6548]" />
                               <span className="truncate">
                                 {ZONE_LABELS_I18N[lang][req.zone]} · {roadLabel}
                               </span>
                             </div>
-                            <div className="mt-1.5 flex items-center justify-between gap-2 text-xs">
+                            <div className="mt-1 flex items-center justify-between gap-1.5 flex-wrap text-[11px]">
                               <span className="font-semibold text-[#183526]">
                                 {formatRequestQuantityI18n(req, lang)}
                               </span>
-                              <div className="flex items-center gap-2">
-                                <span className="inline-flex items-center gap-0.5 rounded-full bg-[#E6F2EB] text-[#1F6B43] px-2 py-0.5 text-[11px] font-bold">
-                                  {isAr ? (
-                                    <>
-                                      <span className="bidi-ltr">{req.sampleFeeAed}</span> د.إ
-                                    </>
-                                  ) : (
-                                    <span className="bidi-ltr">AED {req.sampleFeeAed}</span>
-                                  )}
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`rounded-full px-2 py-0.5 font-bold ${
+                                    matchesOrder
+                                      ? 'bg-[#E6F2EB] text-[#1F6B43]'
+                                      : 'bg-[#FEF6E7] text-[#9A5B13]'
+                                  }`}
+                                >
+                                  {MOISTURE_I18N[lang][req.grade.moisture]} ·{' '}
+                                  {CLEANLINESS_I18N[lang][req.grade.cleanliness]}
                                 </span>
-                                <span className="inline-flex items-center gap-1 text-[#4B6154]">
-                                  <Clock className="w-3.5 h-3.5" />
+                                <span className="inline-flex items-center gap-0.5 text-[#4B6154]">
+                                  <Clock className="w-3 h-3" />
                                   <span className="bidi-ltr font-semibold">{req.window}</span>
                                 </span>
                               </div>
@@ -798,111 +837,49 @@ export function CollectorView({
                   <div className="rounded-xl bg-[#FAF7F0] border border-[#E4DAC8] p-6 text-center space-y-2.5">
                     <RouteIcon className="w-7 h-7 text-[#7A6548] mx-auto" />
                     <p className="text-sm font-bold text-[#183526]">
-                      {isAr ? 'لا يوجد مسار مؤكد بعد' : 'No confirmed route yet'}
+                      {isAr ? 'لا يوجد مسار نشط بعد' : 'No active route yet'}
                     </p>
                     <p className="text-xs text-[#4B6154]">
                       {isAr
-                        ? 'اختر طلبًا من قائمة المعلقة واضغط «تجميع الطلبات القريبة» لبناء مسارك.'
-                        : 'Select a pending stop and tap “Group nearby requests” to build your route.'}
+                        ? 'اختر طلبًا من المعلقة واضغط «تجميع الطلبات القريبة» لإطلاق شاحنة مقابل طلب الشراء.'
+                        : 'Select a pending farm and tap Group nearby requests to dispatch against the active buy-order.'}
                     </p>
                     <button
                       type="button"
                       onClick={() => setActiveTab('pending')}
                       className="min-h-[40px] px-4 rounded-xl bg-[#1F6B43] text-white text-xs font-bold"
                     >
-                      {isAr ? 'عرض الطلبات المعلقة' : 'View pending stops'}
+                      {isAr ? 'عرض الطلبات المعلقة' : 'View pending requests'}
                     </button>
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    {/* Progress + Payout header */}
-                    <div className="rounded-xl bg-[#FAF7F0] border border-[#E4DAC8] p-3 space-y-2">
-                      <div className="flex items-center justify-between text-xs font-bold text-[#183526]">
+                  <>
+                    <div className="rounded-xl bg-[#E6F2EB]/70 border border-[#C3DFCE] p-3 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between font-bold text-[#183526]">
                         <span>
-                          {isAr ? 'تقدم المسار' : 'Route progress'} (
-                          {route!.isAllStops
-                            ? isAr
-                              ? 'كل ليوا'
-                              : 'All Liwa'
-                            : `${ZONE_LABELS_I18N[lang][route!.zone]} · ${route!.window}`}
-                          )
+                          {isAr ? 'تقدم المسار:' : 'Route progress:'}{' '}
+                          <span className="bidi-ltr text-[#1F6B43]">
+                            {routeCompletedCount}/{routeStops.length}
+                          </span>
                         </span>
                         <span className="bidi-ltr text-[#1F6B43]">
-                          {routeCompletedCount}/{routeStops.length}
+                          {routeEconomics.distanceKm} km · AED {formatNumber(routeEconomics.buyerPayoutAed)}
                         </span>
                       </div>
-                      <div className="h-2 rounded-full bg-[#E5DAC7] overflow-hidden">
-                        <div
-                          className="h-full rounded-full bg-[#1F6B43] transition-all duration-300"
-                          style={{
-                            width: `${Math.round((routeCompletedCount / routeStops.length) * 100)}%`,
-                          }}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between gap-2 flex-wrap text-[11px] pt-1 border-t border-[#EAE0CF]">
-                        <span className="text-[#183526] font-semibold">
-                          {isAr ? 'المستحق:' : 'Payout:'}{' '}
-                          <strong className="text-[#1F6B43]">
-                            {isAr
-                              ? `${formatNumber(earnedSoFarAed)} / ${formatNumber(routeEconomics.payoutAed)} درهم`
-                              : `AED ${formatNumber(earnedSoFarAed)} / ${formatNumber(routeEconomics.payoutAed)}`}
-                          </strong>
-                        </span>
-                        <span className="text-[#5B7063]">
-                          {isAr
-                            ? `وقود ~${formatNumber(routeEconomics.fuelCostAed)} د.إ · ${routeEconomics.trucksNeeded} شاحنة`
-                            : `Fuel ~AED ${formatNumber(routeEconomics.fuelCostAed)} · ${routeEconomics.trucksNeeded} ${
-                                routeEconomics.trucksNeeded === 1 ? 'truck' : 'trucks'
-                              }`}
-                        </span>
-                      </div>
-                      <div className="text-[11px] text-[#5B7063]">
-                        {isAr ? 'الوجهة المخططة:' : 'Planned destination:'}{' '}
-                        <strong className="text-[#183526]">
-                          {getDestinationLabel(route!.destination, lang)}
+                      <div className="text-[11px] text-[#355041]">
+                        {isAr ? 'طلب الشراء:' : 'Buy-order:'}{' '}
+                        <strong>
+                          {activeBuyOrder
+                            ? isAr
+                              ? activeBuyOrder.buyerNameAr
+                              : activeBuyOrder.buyerNameEn
+                            : getDestinationLabel(DEFAULT_DESTINATION, lang)}
                         </strong>
                       </div>
                     </div>
 
-                    {/* All stops completed banner */}
-                    {isRouteAllComplete && (
-                      <div className="rounded-xl bg-[#E6F4F1] border border-[#B2DDD4] p-3.5 space-y-2.5">
-                        <div className="flex items-center gap-2 text-sm font-bold text-[#0F766E]">
-                          <CheckCircle2 className="w-5 h-5 shrink-0" />
-                          <span>
-                            {isAr ? 'اكتملت جميع محطات هذا المسار!' : 'All stops on this route are complete!'}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onClearCompletedRoute();
-                              setActiveTab('pending');
-                            }}
-                            className="min-h-[40px] flex-1 rounded-xl bg-[#183526] text-white px-3 text-xs font-bold"
-                          >
-                            {isAr
-                              ? `العودة للطلبات المعلقة (${pendingRequests.length})`
-                              : `Back to pending (${pendingRequests.length})`}
-                          </button>
-                          {hasFarmerRequest && (
-                            <button
-                              type="button"
-                              onClick={onOpenFarmerReceipt}
-                              className="min-h-[40px] flex-1 rounded-xl bg-[#0F766E] text-white px-3 text-xs font-bold"
-                            >
-                              {isAr ? 'عرض إيصال المزارع' : 'View farmer receipt'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Route stops */}
                     {routeStops.map((stop, idx) => {
                       const isDone = stop.status === 'collected';
-                      const isSelected = stop.id === selectedId;
                       const farmLabel = getRequestFarmLabel(stop, lang);
                       const roadLabel = getRequestRoadLabel(stop, lang);
                       return (
@@ -911,66 +888,42 @@ export function CollectorView({
                           ref={(el) => {
                             cardRefs.current[stop.id] = el;
                           }}
-                          className={`rounded-xl border p-3 space-y-2.5 transition-colors ${
+                          className={`rounded-xl border p-3 space-y-2.5 ${
                             isDone
-                              ? 'bg-[#F3FAF8] border-[#BBDED7]'
-                              : isSelected
-                                ? 'bg-[#E6F2EB] border-[#1F6B43]'
-                                : 'bg-white border-[#E4DAC8]'
+                              ? 'bg-[#E6F4F1]/60 border-[#B2DDD4]'
+                              : 'bg-white border-[#E4DAC8]'
                           }`}
                         >
-                          <button
-                            type="button"
-                            onClick={() => onSelectId(stop.id)}
-                            className="w-full text-start flex items-start gap-2.5"
-                          >
+                          <div className="flex items-start gap-2.5">
                             <span
-                              className={`flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold shrink-0 mt-0.5 ${
-                                isDone ? 'bg-[#0F766E] text-white' : 'bg-[#1F6B43] text-white'
+                              className={`flex items-center justify-center w-6 h-6 rounded-full text-xs font-bold shrink-0 mt-0.5 ${
+                                isDone ? 'bg-[#0F766E] text-white' : 'bg-[#183526] text-white'
                               }`}
                             >
-                              {isDone ? (
-                                <CheckCircle2 className="w-4 h-4" />
-                              ) : (
-                                <span className="bidi-ltr">{idx + 1}</span>
-                              )}
+                              {isDone ? '✓' : idx + 1}
                             </span>
+                            <PilePhotoThumb grade={stop.grade} lang={lang} size="sm" />
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="font-bold text-sm text-[#183526] truncate">
-                                  {farmLabel}
-                                </span>
-                                <span className="bidi-ltr text-[11px] font-semibold text-[#4B6154] bg-white border border-[#E4DAC8] rounded px-1.5 shrink-0">
+                                <span className="font-bold text-sm text-[#183526] truncate">{farmLabel}</span>
+                                <span className="bidi-ltr text-[10.5px] font-semibold text-[#4B6154]">
                                   {stop.id}
                                 </span>
                               </div>
-                              <p className="text-xs text-[#4B6154] mt-0.5">{roadLabel}</p>
-                              <div className="text-xs font-semibold text-[#183526] mt-1">
-                                {isDone && stop.collectedAmount !== undefined ? (
-                                  <span className="text-[#0F766E]">
-                                    {isAr ? 'تم جمع' : 'Collected'}{' '}
-                                    <span className="bidi-ltr">{formatNumber(stop.collectedAmount)}</span>{' '}
-                                    {getUnitLabel(stop.collectedUnit ?? 'كجم', lang)} ·{' '}
-                                    {getDestinationLabel(stop.intendedDestination ?? DEFAULT_DESTINATION, lang)}
-                                  </span>
-                                ) : (
-                                  <span>
-                                    {formatRequestQuantityI18n(stop, lang)} ·{' '}
-                                    <span className="bidi-ltr">{stop.window}</span>
-                                  </span>
-                                )}
-                              </div>
+                              <p className="text-[11px] text-[#4B6154] truncate">{roadLabel}</p>
+                              <p className="text-xs font-semibold text-[#183526] mt-0.5">
+                                {isDone && stop.collectedAmount !== undefined
+                                  ? `${formatNumber(stop.collectedAmount)} ${getUnitLabel(stop.collectedUnit ?? 'كجم', lang)}`
+                                  : `${formatRequestQuantityI18n(stop, lang)} · ${MOISTURE_I18N[lang][stop.grade.moisture]}/${CLEANLINESS_I18N[lang][stop.grade.cleanliness]}`}
+                              </p>
                             </div>
-                          </button>
+                          </div>
 
                           {!isDone && (
                             <button
                               type="button"
-                              onClick={() => {
-                                onSelectId(stop.id);
-                                setCollectingRequest(stop);
-                              }}
-                              className="w-full min-h-[44px] rounded-xl bg-[#1F6B43] hover:bg-[#185736] text-white text-sm font-bold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors"
+                              onClick={() => setCollectingRequest(stop)}
+                              className="w-full min-h-[40px] rounded-xl bg-[#1F6B43] hover:bg-[#185736] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
                             >
                               <PackageCheck className="w-4 h-4" />
                               <span>{isAr ? 'تسجيل الجمع' : 'Record collection'}</span>
@@ -979,198 +932,143 @@ export function CollectorView({
                         </article>
                       );
                     })}
-                  </div>
+
+                    {isRouteAllComplete && (
+                      <div className="rounded-xl bg-[#E6F4F1] border border-[#B2DDD4] p-3.5 text-center space-y-2">
+                        <p className="text-sm font-bold text-[#0F766E]">
+                          {isAr ? 'اكتملت جميع محطات المسار!' : 'All route stops completed!'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={onClearCompletedRoute}
+                          className="min-h-[38px] px-4 rounded-xl bg-[#183526] text-white text-xs font-bold"
+                        >
+                          {isAr ? 'إنهاء المسار والعودة للمعلقة' : 'Finish route & return'}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
               </>
             )}
 
             {/* COMPLETED TAB */}
             {!isSuggesting && activeTab === 'completed' && (
-              <div className="space-y-2.5">
-                {completedRequests.map((req) => {
-                  const isSelected = req.id === selectedId;
-                  const farmLabel = getRequestFarmLabel(req, lang);
-                  const roadLabel = getRequestRoadLabel(req, lang);
-                  return (
-                    <article
-                      key={req.id}
-                      ref={(el) => {
-                        cardRefs.current[req.id] = el;
-                      }}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => onSelectId(req.id)}
-                        className={`w-full text-start rounded-xl border p-3 flex items-start gap-2.5 transition-colors ${
-                          isSelected
-                            ? 'bg-[#E6F4F1] border-[#0F766E]'
-                            : 'bg-white border-[#E4DAC8] hover:bg-[#FAF7F0]'
-                        }`}
-                      >
-                        <span className="flex items-center justify-center w-7 h-7 rounded-full bg-[#0F766E] text-white shrink-0 mt-0.5">
-                          <CheckCircle2 className="w-4 h-4" />
+              <>
+                {completedRequests.map((req) => (
+                  <article
+                    key={req.id}
+                    className="rounded-xl bg-[#FAF7F0] border border-[#E4DAC8] p-3 flex items-start gap-2.5"
+                  >
+                    <PilePhotoThumb grade={req.grade} lang={lang} size="sm" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-sm text-[#183526] truncate">
+                          {getRequestFarmLabel(req, lang)}
                         </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="font-bold text-sm text-[#183526]">{farmLabel}</span>
-                              {req.isDemoCompletedExample && (
-                                <span className="rounded-full bg-[#EFE7D8] text-[#5B7063] px-2 py-0.5 text-[10px] font-semibold">
-                                  {isAr ? 'مثال مكتمل' : 'Example'}
-                                </span>
-                              )}
-                            </div>
-                            <span className="bidi-ltr text-[11px] font-semibold text-[#4B6154] bg-[#FAF7F0] border border-[#E4DAC8] rounded px-1.5">
-                              {req.id}
-                            </span>
-                          </div>
-                          <p className="text-xs text-[#4B6154] mt-0.5">
-                            {ZONE_LABELS_I18N[lang][req.zone]} · {roadLabel}
-                          </p>
-                          <p className="text-xs font-bold text-[#0F766E] mt-1">
-                            {isAr ? 'تم جمع' : 'Collected'}{' '}
-                            <span className="bidi-ltr">
-                              {formatNumber(req.collectedAmount ?? req.defaultSampleWeightKg)}
-                            </span>{' '}
-                            {getUnitLabel(req.collectedUnit ?? 'كجم', lang)} ·{' '}
-                            <span className="font-normal text-[#4B6154]">
-                              {getDestinationLabel(req.intendedDestination ?? DEFAULT_DESTINATION, lang)}
-                            </span>
-                          </p>
-                        </div>
-                      </button>
-                    </article>
-                  );
-                })}
-              </div>
+                        <span className="bidi-ltr text-xs font-bold text-[#0F766E]">
+                          {formatNumber(getStopWeightKg(req))} kg
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#4B6154] mt-0.5">
+                        {getDestinationLabel(req.intendedDestination ?? DEFAULT_DESTINATION, lang)}
+                      </p>
+                      <p className="text-[11px] text-[#5B7063] mt-0.5">
+                        <span className="bidi-ltr">{req.id}</span> ·{' '}
+                        {formatRequestQuantityI18n(req, lang)} ·{' '}
+                        {MOISTURE_I18N[lang][req.grade.moisture]}/{CLEANLINESS_I18N[lang][req.grade.cleanliness]}
+                      </p>
+                    </div>
+                  </article>
+                ))}
+              </>
             )}
           </div>
 
-          {/* Sticky Bottom Action inside the List Panel */}
-          {isSuggesting && route && (
-            <div className="p-3 border-t border-[#E4DAC8] bg-[#FAF7F0] pb-safe">
+          {/* Sticky Bottom Action Area */}
+          {isSuggesting ? (
+            <div className="p-3 border-t border-[#EFE7D8] bg-[#FAF7F0] space-y-2">
               <button
                 type="button"
                 onClick={onConfirmRoute}
-                className="w-full min-h-[48px] rounded-xl bg-[#1F6B43] hover:bg-[#185736] text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
+                className="w-full min-h-[46px] rounded-xl bg-[#1F6B43] hover:bg-[#185736] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
               >
-                <CheckCircle2 className="w-5 h-5" />
+                <Truck className="w-4 h-4" />
                 <span>
                   {isAr
                     ? `تأكيد المسار (${formatStopCount(routeStops.length, lang)})`
-                    : `Confirm route (${formatStopCount(routeStops.length, lang)})`}
+                    : `Confirm & dispatch (${formatStopCount(routeStops.length, lang)})`}
                 </span>
               </button>
             </div>
-          )}
-
-          {!isSuggesting && activeTab === 'pending' && anchorStop && (
-            <div className="p-3 border-t border-[#E4DAC8] bg-[#FAF7F0] pb-safe space-y-1.5">
-              {isRouteActive && !isRouteAllComplete ? (
+          ) : (
+            activeTab === 'pending' &&
+            pendingRequests.length > 0 &&
+            !isRouteActive && (
+              <div className="p-3 border-t border-[#EFE7D8] bg-[#FAF7F0] space-y-2">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('route')}
-                  className="w-full min-h-[46px] rounded-xl bg-[#183526] hover:bg-[#1F4531] text-white text-sm font-bold inline-flex items-center justify-center gap-2"
+                  disabled={!anchorStop}
+                  onClick={() => anchorStop && onSuggestRoute(anchorStop.id)}
+                  className="w-full min-h-[44px] rounded-xl bg-[#1F6B43] hover:bg-[#185736] disabled:bg-[#9FB7A9] text-white text-sm font-bold inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
                 >
                   <RouteIcon className="w-4 h-4" />
-                  <span>
-                    {isAr
-                      ? `العودة إلى مساري النشط (${routeCompletedCount}/${routeStops.length})`
-                      : `Return to active route (${routeCompletedCount}/${routeStops.length})`}
-                  </span>
+                  <span>{isAr ? 'تجميع الطلبات القريبة' : 'Group nearby requests'}</span>
                 </button>
-              ) : (
-                <>
-                  <div className="text-[11px] text-[#5B7063] truncate px-0.5">
-                    {isAr ? 'المحطة المحددة للتجميع:' : 'Anchor stop:'}{' '}
-                    <strong className="text-[#183526]">{getRequestFarmLabel(anchorStop, lang)}</strong> (
-                    <span className="bidi-ltr">{anchorStop.id}</span> ·{' '}
-                    {ZONE_LABELS_I18N[lang][anchorStop.zone]} ·{' '}
-                    <span className="bidi-ltr">{anchorStop.window}</span>)
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSuggestRoute(anchorStop.id)}
-                    className="w-full min-h-[46px] rounded-xl bg-[#1F6B43] hover:bg-[#185736] text-white text-sm sm:text-base font-bold inline-flex items-center justify-center gap-2 shadow-xs transition-colors"
-                  >
-                    <RouteIcon className="w-5 h-5" />
-                    <span>{isAr ? 'تجميع الطلبات القريبة' : 'Group nearby requests'}</span>
-                  </button>
-                  {pendingRequests.length >= 2 && (
-                    <button
-                      type="button"
-                      onClick={onSuggestAllRoute}
-                      className="w-full min-h-[42px] rounded-xl border border-[#CBB99B] bg-white hover:bg-[#F3ECE0] text-[#183526] text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
-                    >
-                      <Sparkles className="w-4 h-4 text-[#1F6B43]" />
-                      <span>
-                        {isAr
-                          ? `حساب مسار كل الطلبات (${pendingRequests.length} · ${formatNumber(
-                              pendingRequests.reduce((s, r) => s + r.sampleFeeAed, 0)
-                            )} د.إ)`
-                          : `Optimize all stops (${pendingRequests.length} · AED ${formatNumber(
-                              pendingRequests.reduce((s, r) => s + r.sampleFeeAed, 0)
-                            )})`}
-                      </span>
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
+                <button
+                  type="button"
+                  onClick={onSuggestAllRoute}
+                  className="w-full min-h-[38px] rounded-xl border border-[#C3DFCE] bg-white hover:bg-[#E6F2EB] text-[#183526] text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-[#1F6B43]" />
+                  <span>{isAr ? 'تحسين جميع المحطات المعلقة (GPS)' : 'Optimize all pending stops (GPS)'}</span>
+                </button>
+              </div>
+            )
           )}
         </aside>
 
-        {/* MAP AREA */}
-        <section
-          aria-label={isAr ? 'خريطة ليوا للجامع' : 'Liwa collector map'}
-          className={`flex-1 flex flex-col gap-2.5 ${
-            mobileExpanded ? 'h-[220px]' : 'h-[310px] sm:h-[380px]'
-          } lg:h-full transition-all`}
-        >
+        {/* MAP PANEL */}
+        <section className="flex-1 flex flex-col gap-2 min-w-0">
           {excludedReason && (
             <div
               role="status"
-              className="rounded-xl bg-[#FEF6E7] border border-[#EBC98A] px-3.5 py-2.5 flex items-start justify-between gap-2 text-xs text-[#6B420F] shadow-xs"
+              className="rounded-xl bg-[#FEF6E7] border border-[#F2D5A3] px-3.5 py-2 text-xs text-[#7C4A0C] flex items-center justify-between gap-2"
             >
-              <div className="flex items-start gap-2">
-                <Info className="w-4 h-4 text-[#B86B14] shrink-0 mt-0.5" />
-                <span className="font-medium leading-relaxed">{excludedReason}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setExcludedReason(null)}
-                aria-label={isAr ? 'إغلاق الملاحظة' : 'Dismiss note'}
-                className="p-0.5 text-[#8A5A1E] hover:text-[#4D2E08]"
-              >
+              <span className="inline-flex items-center gap-1.5">
+                <Info className="w-4 h-4 shrink-0" />
+                <span>{excludedReason}</span>
+              </span>
+              <button type="button" onClick={() => setExcludedReason(null)} className="p-0.5">
                 <X className="w-4 h-4" />
               </button>
             </div>
           )}
 
-          <div className="flex-1 min-h-0">
-            <CollectorMap
-              lang={lang}
-              requests={requests}
-              selectedId={selectedId}
-              onSelectRequest={handleSelectFromMap}
-              routeStopIds={route ? route.stopIds : []}
-              routeMode={mapRouteMode}
-              routeWindow={route?.window}
-              routeEconomics={mapRouteMode !== 'none' ? routeEconomics : undefined}
-              pinNumbers={pinNumbers}
-              dimmedIds={dimmedIds}
-              onExcludedPinTap={handleExcludedPinTap}
-            />
-          </div>
+          <CollectorMap
+            lang={lang}
+            requests={requests}
+            selectedId={selectedId}
+            onSelectRequest={handleSelectFromMap}
+            routeStopIds={route?.stopIds}
+            routeMode={mapRouteMode}
+            routeWindow={route?.window}
+            routeEconomics={routeEconomics}
+            pinNumbers={pinNumbers}
+            onExcludedPinTap={handleExcludedPinTap}
+            dimmedIds={dimmedIds}
+          />
         </section>
       </div>
 
+      {/* Collection Recording Sheet */}
       <CollectionSheet
         lang={lang}
         request={collectingRequest}
+        activeBuyOrder={activeBuyOrder}
         onClose={() => setCollectingRequest(null)}
-        onConfirm={(id, amount, unit, dest) => {
-          onRecordCollection(id, amount, unit, dest);
+        onConfirm={(id, amount, unit, destination) => {
+          onRecordCollection(id, amount, unit, destination);
           setCollectingRequest(null);
         }}
       />

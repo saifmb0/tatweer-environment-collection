@@ -6,6 +6,8 @@ import {
   PERFUME_SUBSIDY_DESTINATION,
 } from '../data/fixtures';
 import {
+  CLEANLINESS_I18N,
+  MOISTURE_I18N,
   ZONE_LABELS_I18N,
   formatRequestQuantityI18n,
   getDestinationLabel,
@@ -15,17 +17,25 @@ import {
   translateValidationError,
   type Lang,
 } from '../i18n';
-import type { PickupRequest, WeightUnit } from '../types';
+import type { BuyOrder, PickupRequest, WeightUnit } from '../types';
 import { parsePositiveNumber } from '../utils/arabicNumbers';
+import { PilePhotoThumb } from './PilePhotoThumb';
 
 interface CollectionSheetProps {
   lang: Lang;
   request: PickupRequest | null;
+  activeBuyOrder?: BuyOrder | null;
   onClose: () => void;
   onConfirm: (requestId: string, amount: number, unit: WeightUnit, destination: string) => void;
 }
 
-export function CollectionSheet({ lang, request, onClose, onConfirm }: CollectionSheetProps) {
+export function CollectionSheet({
+  lang,
+  request,
+  activeBuyOrder,
+  onClose,
+  onConfirm,
+}: CollectionSheetProps) {
   const [amountInput, setAmountInput] = useState('');
   const [unit, setUnit] = useState<WeightUnit>('كجم');
   const [destination, setDestination] = useState<string>(DEFAULT_DESTINATION);
@@ -37,10 +47,10 @@ export function CollectionSheet({ lang, request, onClose, onConfirm }: Collectio
     if (request) {
       setAmountInput(String(request.defaultSampleWeightKg));
       setUnit('كجم');
-      setDestination(DEFAULT_DESTINATION);
+      setDestination(activeBuyOrder?.facilityAr ?? DEFAULT_DESTINATION);
       setSubmitted(false);
     }
-  }, [request]);
+  }, [request, activeBuyOrder]);
 
   useEffect(() => {
     if (!request) return;
@@ -57,6 +67,13 @@ export function CollectionSheet({ lang, request, onClose, onConfirm }: Collectio
   const errorText = translateValidationError(validation.error, lang);
   const farmLabel = getRequestFarmLabel(request, lang);
   const roadLabel = getRequestRoadLabel(request, lang);
+  const gradeLabel = `${MOISTURE_I18N[lang][request.grade.moisture]} · ${CLEANLINESS_I18N[lang][request.grade.cleanliness]}`;
+
+  const enteredKg =
+    validation.value !== null ? (unit === 'طن' ? validation.value * 1000 : validation.value) : 0;
+  const estBuyerPayoutAed = Math.round(
+    (enteredKg / 1000) * (activeBuyOrder?.payoutPerTonneAed ?? 280)
+  );
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,7 +84,7 @@ export function CollectionSheet({ lang, request, onClose, onConfirm }: Collectio
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#183526]/45 backdrop-blur-[2px] p-0 sm:p-4"
+      className="fixed inset-0 z-[1000] flex items-end sm:items-center justify-center bg-[#183526]/45 backdrop-blur-[2px] p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="collection-sheet-title"
@@ -84,21 +101,26 @@ export function CollectionSheet({ lang, request, onClose, onConfirm }: Collectio
         <div className="p-5 space-y-4 pb-safe">
           {/* Header */}
           <div className="flex items-start justify-between gap-3">
-            <div>
-              <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1F6B43]">
-                <PackageCheck className="w-4 h-4" />
-                <span>{isAr ? 'تسجيل الجمع' : 'Record collection'}</span>
-                <span className="bidi-ltr rounded bg-[#E6F2EB] px-1.5 py-0.5 text-[11px]">{request.id}</span>
+            <div className="flex items-start gap-3">
+              <PilePhotoThumb grade={request.grade} lang={lang} size="sm" />
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-xs font-bold text-[#1F6B43]">
+                  <PackageCheck className="w-4 h-4" />
+                  <span>{isAr ? 'تسجيل الجمع' : 'Record collection'}</span>
+                  <span className="bidi-ltr rounded bg-[#E6F2EB] px-1.5 py-0.5 text-[11px]">
+                    {request.id}
+                  </span>
+                </div>
+                <h2 id="collection-sheet-title" className="text-lg font-bold text-[#183526] mt-0.5">
+                  {farmLabel}
+                </h2>
+                <p className="text-xs text-[#4B6154] flex items-center gap-1 mt-0.5">
+                  <MapPin className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {roadLabel} · {ZONE_LABELS_I18N[lang][request.zone]}
+                  </span>
+                </p>
               </div>
-              <h2 id="collection-sheet-title" className="text-lg font-bold text-[#183526] mt-1">
-                {farmLabel}
-              </h2>
-              <p className="text-xs text-[#4B6154] flex items-center gap-1 mt-0.5">
-                <MapPin className="w-3.5 h-3.5 shrink-0" />
-                <span>
-                  {roadLabel} · {ZONE_LABELS_I18N[lang][request.zone]}
-                </span>
-              </p>
             </div>
             <button
               type="button"
@@ -111,17 +133,18 @@ export function CollectionSheet({ lang, request, onClose, onConfirm }: Collectio
           </div>
 
           {/* Request summary strip */}
-          <div className="rounded-xl bg-white border border-[#E4DAC8] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+          <div className="rounded-xl bg-white border border-[#E4DAC8] px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs flex-wrap">
             <span className="text-[#5B7063]">
-              {formatRequestQuantityI18n(request, lang)} · <span className="bidi-ltr">{request.window}</span>
+              {formatRequestQuantityI18n(request, lang)} ·{' '}
+              <strong className="text-[#1F6B43]">{gradeLabel}</strong>
             </span>
             <span className="rounded-full bg-[#E6F2EB] text-[#1F6B43] px-2.5 py-0.5 font-bold shrink-0">
               {isAr ? (
                 <>
-                  المستحق: <span className="bidi-ltr">{request.sampleFeeAed}</span> درهم
+                  عائد المشتري: ~<span className="bidi-ltr">{estBuyerPayoutAed}</span> د.إ
                 </>
               ) : (
-                <span className="bidi-ltr">Payout: AED {request.sampleFeeAed}</span>
+                <span className="bidi-ltr">Buyer payout: ~AED {estBuyerPayoutAed}</span>
               )}
             </span>
           </div>
@@ -130,7 +153,7 @@ export function CollectionSheet({ lang, request, onClose, onConfirm }: Collectio
             {/* Weight + Unit */}
             <div className="space-y-1.5">
               <label htmlFor="collected-amount-input" className="block text-sm font-bold text-[#183526]">
-                {isAr ? 'الكمية المجمّعة (إدخال تجريبي)' : 'Collected amount (demo entry)'}
+                {isAr ? 'الوزن الفعلي المجمّع' : 'Actual collected weight'}
               </label>
               <div className="flex items-stretch gap-2">
                 <input
@@ -183,8 +206,8 @@ export function CollectionSheet({ lang, request, onClose, onConfirm }: Collectio
               ) : (
                 <p className="text-[11px] text-[#5B7063]">
                   {isAr
-                    ? 'يمكنك تعديل الرقم (يقبل الأرقام العربية والإنجليزية) وسينعكس فورًا في إيصال المزارع.'
-                    : 'Editable positive amount — updates the farmer receipt immediately.'}
+                    ? 'ينعكس الوزن فورًا في إيصال المزارع وتقدم طلب الشراء وعدّاد الأثر البيئي.'
+                    : 'Updates the farmer receipt, buy-order fulfillment, and Impact counter immediately.'}
                 </p>
               )}
             </div>
@@ -192,7 +215,7 @@ export function CollectionSheet({ lang, request, onClose, onConfirm }: Collectio
             {/* Intended Destination */}
             <div className="space-y-1.5">
               <label htmlFor="destination-select" className="block text-sm font-bold text-[#183526]">
-                {isAr ? 'الوجهة المخططة' : 'Intended destination'}
+                {isAr ? 'وجهة التسليم (المشتري)' : 'Delivery buyer / destination'}
               </label>
               <select
                 id="destination-select"
@@ -209,8 +232,8 @@ export function CollectionSheet({ lang, request, onClose, onConfirm }: Collectio
               {destination === PERFUME_SUBSIDY_DESTINATION && (
                 <p className="text-[11px] text-[#1F6B43] bg-[#E6F2EB] border border-[#C3DFCE] rounded-lg px-2.5 py-1.5">
                   {isAr
-                    ? 'شريحة دعم متقاطع تجريبية: توجيه ألياف السعف لتغليف العطور يساعد في دعم تكلفة الجمع للمزارعين.'
-                    : 'Demo cross-subsidy tier: palm-fiber packaging buyer helping offset farm pickup costs.'}
+                    ? 'شريحة عائد إضافي (ألياف نظيفة وجافة لتغليف العطور) تساعد في تمويل تكلفة جمع الشاحنة.'
+                    : 'Premium upside tier (clean dry fiber for perfume packaging) helping offset route hauling costs.'}
                 </p>
               )}
             </div>

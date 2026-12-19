@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Globe, RotateCcw, Sprout, Truck } from 'lucide-react';
+import { Building2, Globe, Leaf, RotateCcw, Sprout, Truck } from 'lucide-react';
+import { BuyerView } from './components/BuyerView';
 import {
   CollectorView,
   type CollectorTab,
@@ -7,16 +8,20 @@ import {
 } from './components/CollectorView';
 import { FarmerFlow } from './components/FarmerFlow';
 import { FarmerReceipt } from './components/FarmerReceipt';
+import { ImpactView } from './components/ImpactView';
 import {
+  DEFAULT_BUY_ORDER_ID,
   DEFAULT_DESTINATION,
   FARMER_GATES,
+  GUARANTEED_LATEST_DATE_AR,
+  GUARANTEED_LATEST_DATE_EN,
   PICKUP_DATE_LABEL,
-  SAMPLE_COSTS,
+  createInitialBuyOrders,
   createInitialDraft,
   createInitialRequests,
 } from './data/fixtures';
 import type { Lang } from './i18n';
-import type { FarmerDraft, PickupRequest, Role, RouteState, WeightUnit } from './types';
+import type { BuyOrder, FarmerDraft, PickupRequest, Role, RouteState, WeightUnit } from './types';
 import { parsePositiveInteger } from './utils/arabicNumbers';
 import { orderStopsOptimized } from './utils/routeEconomics';
 
@@ -25,7 +30,10 @@ export function App() {
   const [role, setRole] = useState<Role>('collector');
   const [draft, setDraft] = useState<FarmerDraft>(() => createInitialDraft());
   const [requests, setRequests] = useState<PickupRequest[]>(() => createInitialRequests());
+  const [buyOrders, setBuyOrders] = useState<BuyOrder[]>(() => createInitialBuyOrders());
+  const [activeBuyOrderId, setActiveBuyOrderId] = useState<string>(DEFAULT_BUY_ORDER_ID);
   const [farmerSubmittedId, setFarmerSubmittedId] = useState<string | null>(null);
+  const [nextRequestNum, setNextRequestNum] = useState<number>(108);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Collector preserved state
@@ -54,12 +62,27 @@ export function App() {
     return requests.find((r) => r.id === farmerSubmittedId) ?? null;
   }, [requests, farmerSubmittedId]);
 
+  const matchingPoolCount = useMemo(() => {
+    if (!farmerRequest) return 0;
+    return requests.filter(
+      (r) =>
+        r.status !== 'collected' &&
+        r.zone === farmerRequest.zone &&
+        r.window === farmerRequest.window
+    ).length;
+  }, [requests, farmerRequest]);
+
+  const activeBuyOrder = useMemo(
+    () => buyOrders.find((b) => b.id === activeBuyOrderId) ?? buyOrders[0] ?? null,
+    [buyOrders, activeBuyOrderId]
+  );
+
   const handleUpdateDraft = useCallback((patch: Partial<FarmerDraft>) => {
     setDraft((prev) => ({ ...prev, ...patch }));
   }, []);
 
   const handleSubmitFarmerRequest = useCallback(() => {
-    if (isSubmitting || farmerSubmittedId) return;
+    if (isSubmitting) return;
 
     const gate = FARMER_GATES.find((g) => g.id === draft.gateId) ?? FARMER_GATES[0];
     const parsedPalms = parsePositiveInteger(draft.palmCountInput);
@@ -69,35 +92,47 @@ export function App() {
     }
 
     setIsSubmitting(true);
+    const reqId = `DF-${nextRequestNum}`;
 
     const newRequest: PickupRequest = {
-      id: 'DF-108',
+      id: reqId,
       farmLabel: gate.farmLabel,
       roadLabel: gate.roadLabel,
       zone: gate.zone,
-      x: gate.x,
-      y: gate.y,
+      lat: gate.lat,
+      lng: gate.lng,
       window: draft.window,
       pickupDateLabel: PICKUP_DATE_LABEL,
+      guaranteedLatestDateAr: GUARANTEED_LATEST_DATE_AR,
+      guaranteedLatestDateEn: GUARANTEED_LATEST_DATE_EN,
       pruningDate: draft.pruningDate,
       quantityMode: draft.quantityMode,
       palmCount: draft.quantityMode === 'palms' ? (parsedPalms.value ?? 30) : undefined,
       pileSize: draft.quantityMode === 'pile' ? draft.pileSize : undefined,
+      grade: draft.grade,
       status: 'pending',
-      sampleFeeAed: SAMPLE_COSTS.pickup,
+      farmerFeeAed: 0,
       defaultSampleWeightKg: 320,
-      fixtureOrder: 0, // Always sorts first in pending!
+      submittedAtIso: new Date().toISOString(),
+      fixtureOrder: 108 - nextRequestNum, // Latest submission sorts first
     };
 
     setRequests((prev) => {
-      if (prev.some((r) => r.id === 'DF-108')) return prev;
+      if (prev.some((r) => r.id === reqId)) return prev;
       return [newRequest, ...prev];
     });
-    setFarmerSubmittedId('DF-108');
-    setSelectedCollectorId('DF-108');
+    setFarmerSubmittedId(reqId);
+    setSelectedCollectorId(reqId);
+    setNextRequestNum((n) => n + 1);
     setIsSubmitting(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [draft, farmerSubmittedId, isSubmitting]);
+  }, [draft, isSubmitting, nextRequestNum]);
+
+  const handleStartNewFarmerRequest = useCallback(() => {
+    setFarmerSubmittedId(null);
+    setDraft(createInitialDraft());
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   const handleViewAsCollector = useCallback(() => {
     if (farmerRequest) {
@@ -136,13 +171,14 @@ export function App() {
         stopIds,
         window: anchor.window,
         zone: anchor.zone,
-        destination: DEFAULT_DESTINATION,
+        buyOrderId: activeBuyOrderId,
+        destination: activeBuyOrder?.facilityAr ?? DEFAULT_DESTINATION,
         confirmed: false,
         isAllStops: false,
       });
       setSelectedCollectorId(anchor.id);
     },
-    [requests]
+    [requests, activeBuyOrderId, activeBuyOrder]
   );
 
   const handleSuggestAllRoute = useCallback(() => {
@@ -154,19 +190,19 @@ export function App() {
       stopIds: ordered.map((s) => s.id),
       window: ordered[0].window,
       zone: ordered[0].zone,
-      destination: DEFAULT_DESTINATION,
+      buyOrderId: activeBuyOrderId,
+      destination: activeBuyOrder?.facilityAr ?? DEFAULT_DESTINATION,
       confirmed: false,
       isAllStops: true,
     });
     setSelectedCollectorId(ordered[0].id);
-  }, [requests]);
+  }, [requests, activeBuyOrderId, activeBuyOrder]);
 
   const handleRemoveFromSuggestedRoute = useCallback((id: string) => {
     setRoute((prev) => {
       if (!prev || prev.confirmed) return prev;
       if (prev.stopIds.length <= 1) return prev;
-      const nextIds = prev.stopIds.filter((sid) => sid !== id);
-      return { ...prev, stopIds: nextIds };
+      return { ...prev, stopIds: prev.stopIds.filter((sid) => sid !== id) };
     });
   }, []);
 
@@ -178,13 +214,18 @@ export function App() {
     if (!route || route.confirmed || route.stopIds.length === 0) return;
 
     const idSet = new Set(route.stopIds);
+    const nowIso = new Date().toISOString();
     setRequests((prev) =>
-      prev.map((r) => (idSet.has(r.id) && r.status === 'pending' ? { ...r, status: 'scheduled' } : r))
+      prev.map((r) =>
+        idSet.has(r.id) && r.status === 'pending'
+          ? { ...r, status: 'scheduled', buyOrderId: activeBuyOrderId, scheduledAtIso: nowIso }
+          : r
+      )
     );
-    setRoute((prev) => (prev ? { ...prev, confirmed: true } : prev));
+    setRoute((prev) => (prev ? { ...prev, confirmed: true, buyOrderId: activeBuyOrderId } : prev));
     setCollectorTab('route');
     setSelectedCollectorId(route.stopIds[0]);
-  }, [route]);
+  }, [route, activeBuyOrderId]);
 
   const handleClearCompletedRoute = useCallback(() => {
     setRoute(null);
@@ -194,6 +235,9 @@ export function App() {
   const handleRecordCollection = useCallback(
     (requestId: string, amount: number, unit: WeightUnit, destination: string) => {
       let recordedFarm = '';
+      const nowIso = new Date().toISOString();
+      const addedKg = unit === 'طن' ? amount * 1000 : amount;
+
       setRequests((prev) =>
         prev.map((r) => {
           if (r.id !== requestId || r.status === 'collected') return r;
@@ -204,8 +248,19 @@ export function App() {
             collectedAmount: amount,
             collectedUnit: unit,
             intendedDestination: destination,
+            buyOrderId: activeBuyOrderId,
+            collectedAtIso: nowIso,
           };
         })
+      );
+
+      // Update Buy-Order fulfillment live
+      setBuyOrders((prev) =>
+        prev.map((bo) =>
+          bo.id === activeBuyOrderId
+            ? { ...bo, fulfilledKg: Math.round(bo.fulfilledKg + addedKg) }
+            : bo
+        )
       );
 
       if (recordedFarm) {
@@ -217,14 +272,33 @@ export function App() {
         });
       }
     },
-    []
+    [activeBuyOrderId]
   );
+
+  const handleCreateBuyOrder = useCallback((order: Omit<BuyOrder, 'id' | 'fulfilledKg'>) => {
+    setBuyOrders((prev) => {
+      const nextId = `BO-${201 + prev.length}`;
+      const created: BuyOrder = { ...order, id: nextId, fulfilledKg: 0 };
+      setActiveBuyOrderId(nextId);
+      return [created, ...prev];
+    });
+  }, []);
+
+  const handleSelectBuyOrderForDispatch = useCallback((orderId: string) => {
+    setActiveBuyOrderId(orderId);
+    setRole('collector');
+    setCollectorTab('pending');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
 
   const handleResetDemo = useCallback(() => {
     setRole('collector');
     setDraft(createInitialDraft());
     setRequests(createInitialRequests());
+    setBuyOrders(createInitialBuyOrders());
+    setActiveBuyOrderId(DEFAULT_BUY_ORDER_ID);
     setFarmerSubmittedId(null);
+    setNextRequestNum(108);
     setIsSubmitting(false);
     setCollectorTab('pending');
     setWindowFilter('all');
@@ -237,20 +311,20 @@ export function App() {
   return (
     <div className="min-h-dvh flex flex-col bg-[#FAF7F0] text-[#183526]">
       {/* Compact Top Demo Toolbar */}
-      <header className="sticky top-0 z-40 bg-[#183526] text-[#FAF7F0] border-b border-[#2A4D3A] shadow-xs">
+      <header className="sticky top-0 z-[500] bg-[#183526] text-[#FAF7F0] border-b border-[#2A4D3A] shadow-xs">
         <div className="mx-auto max-w-[1360px] px-3 sm:px-5 py-2 flex items-center justify-between gap-2 flex-wrap">
-          {/* Role Switcher */}
+          {/* 4-Role Switcher: Farmer, Collector, Buyers, Impact */}
           <div
             role="tablist"
-            aria-label={lang === 'ar' ? 'تبديل دور العرض التجريبي' : 'Switch demo role'}
-            className="inline-flex items-center rounded-xl bg-[#11271B] p-1 border border-[#2C523D]"
+            aria-label={lang === 'ar' ? 'تبديل العرض' : 'Switch view'}
+            className="inline-flex items-center rounded-xl bg-[#11271B] p-1 border border-[#2C523D] flex-wrap"
           >
             <button
               type="button"
               role="tab"
               aria-selected={role === 'farmer'}
               onClick={() => setRole('farmer')}
-              className={`min-h-[38px] px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors ${
+              className={`min-h-[36px] px-2.5 sm:px-3.5 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors ${
                 role === 'farmer'
                   ? 'bg-[#FAF7F0] text-[#183526] shadow-xs'
                   : 'text-[#CBE0D2] hover:text-white'
@@ -264,7 +338,7 @@ export function App() {
               role="tab"
               aria-selected={role === 'collector'}
               onClick={() => setRole('collector')}
-              className={`min-h-[38px] px-3 sm:px-4 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors ${
+              className={`min-h-[36px] px-2.5 sm:px-3.5 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors ${
                 role === 'collector'
                   ? 'bg-[#FAF7F0] text-[#183526] shadow-xs'
                   : 'text-[#CBE0D2] hover:text-white'
@@ -273,10 +347,38 @@ export function App() {
               <Truck className="w-4 h-4" />
               <span>{lang === 'ar' ? 'الجامع' : 'Collector'}</span>
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={role === 'buyer'}
+              onClick={() => setRole('buyer')}
+              className={`min-h-[36px] px-2.5 sm:px-3.5 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors ${
+                role === 'buyer'
+                  ? 'bg-[#FAF7F0] text-[#183526] shadow-xs'
+                  : 'text-[#CBE0D2] hover:text-white'
+              }`}
+            >
+              <Building2 className="w-4 h-4" />
+              <span>{lang === 'ar' ? 'المشترون' : 'Buyers'}</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={role === 'impact'}
+              onClick={() => setRole('impact')}
+              className={`min-h-[36px] px-2.5 sm:px-3.5 rounded-lg text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 transition-colors ${
+                role === 'impact'
+                  ? 'bg-[#FAF7F0] text-[#183526] shadow-xs'
+                  : 'text-[#CBE0D2] hover:text-white'
+              }`}
+            >
+              <Leaf className="w-4 h-4" />
+              <span>{lang === 'ar' ? 'الأثر' : 'Impact'}</span>
+            </button>
           </div>
 
-          {/* Demo Data Label + Language Toggle (Globe) + Reset Button */}
-          <div className="flex items-center gap-2 sm:gap-2.5 flex-wrap">
+          {/* Demo Data Label + Language Toggle + Reset */}
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#244734] border border-[#35634A] px-2.5 py-1 text-[11px] font-medium text-[#D9EFE1]">
               <span className="w-1.5 h-1.5 rounded-full bg-[#7BE0A4]" />
               <span>بيانات تجريبية</span>
@@ -288,8 +390,7 @@ export function App() {
               type="button"
               onClick={() => setLang((prev) => (prev === 'ar' ? 'en' : 'ar'))}
               aria-label={lang === 'ar' ? 'Switch language to English' : 'تبديل اللغة إلى العربية'}
-              title={lang === 'ar' ? 'English' : 'العربية'}
-              className="min-h-[38px] px-2.5 sm:px-3 rounded-xl border border-[#3B6A50] bg-[#1F4531] hover:bg-[#27553D] text-xs font-bold text-[#FAF7F0] inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[36px] px-2.5 rounded-xl border border-[#3B6A50] bg-[#1F4531] hover:bg-[#27553D] text-xs font-bold text-[#FAF7F0] inline-flex items-center gap-1.5 transition-colors"
             >
               <Globe className="w-3.5 h-3.5" />
               <span>{lang === 'ar' ? 'EN' : 'عربي'}</span>
@@ -298,10 +399,10 @@ export function App() {
             <button
               type="button"
               onClick={handleResetDemo}
-              className="min-h-[38px] px-3 rounded-xl border border-[#3B6A50] bg-[#1F4531] hover:bg-[#27553D] text-xs font-bold text-[#FAF7F0] inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[36px] px-2.5 rounded-xl border border-[#3B6A50] bg-[#1F4531] hover:bg-[#27553D] text-xs font-bold text-[#FAF7F0] inline-flex items-center gap-1.5 transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>{lang === 'ar' ? 'إعادة العرض' : 'Reset demo'}</span>
+              <span>{lang === 'ar' ? 'إعادة' : 'Reset'}</span>
             </button>
           </div>
         </div>
@@ -314,7 +415,9 @@ export function App() {
             <FarmerReceipt
               lang={lang}
               request={farmerRequest}
+              matchingPoolCount={matchingPoolCount}
               onViewAsCollector={handleViewAsCollector}
+              onStartNewRequest={handleStartNewFarmerRequest}
             />
           ) : (
             <FarmerFlow
@@ -325,10 +428,23 @@ export function App() {
               isSubmitting={isSubmitting}
             />
           )
+        ) : role === 'buyer' ? (
+          <BuyerView
+            lang={lang}
+            buyOrders={buyOrders}
+            activeBuyOrderId={activeBuyOrderId}
+            onSelectBuyOrderForDispatch={handleSelectBuyOrderForDispatch}
+            onCreateBuyOrder={handleCreateBuyOrder}
+          />
+        ) : role === 'impact' ? (
+          <ImpactView lang={lang} requests={requests} />
         ) : (
           <CollectorView
             lang={lang}
             requests={requests}
+            buyOrders={buyOrders}
+            activeBuyOrderId={activeBuyOrderId}
+            onChangeBuyOrderId={setActiveBuyOrderId}
             activeTab={collectorTab}
             onChangeTab={setCollectorTab}
             windowFilter={windowFilter}
