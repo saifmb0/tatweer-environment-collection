@@ -4,7 +4,7 @@
 
 ## See it working in two steps
 
-1. **Open the live app:** https://prototype-six-eta-95.vercel.app (it opens in Arabic; press **EN** at the top right for English)
+1. **Open the live app:** https://tatweer.saifmb.com (it opens in Arabic; press **EN** at the top right for English)
 2. **Follow one load from farm to impact (2 minutes):** **Farmer** → submit the pre-filled request → **Collector** → **Group nearby requests** → confirm → **Record collection** → **Impact**
 
 That's all you need. The sections below answer the five things you asked for, one line each. Open any section for the detail.
@@ -23,7 +23,7 @@ The app is software. Instead of a device, it runs in any web browser on a phone 
 | Collector's phone or tablet | The same web app, on the **Collector** tab, with a live map | Truck operators who pick up fronds |
 | Buyer's laptop | The same web app, on the **Buyers** tab | Compost plant, board maker, packaging buyer |
 | Map | OpenStreetMap tiles through Leaflet, with real Liwa GPS coordinates for Mezaira'a, Hameem, Arada and the Liwa Compost Plant depot | Farmers pin their gate, collectors see the route |
-| Hosting | Static site on Vercel at https://prototype-six-eta-95.vercel.app | Everyone |
+| Hosting | Static site on Vercel at https://tatweer.saifmb.com | Everyone |
 | Server, database, API keys | **None.** Everything runs in the browser, so the demo can't break on a server outage or a missing key. | |
 
 To run it on your own machine, you only need Node.js 22.12 or newer: `npm ci && npm run dev`.
@@ -32,7 +32,7 @@ To run it on your own machine, you only need Node.js 22.12 or newer: `npm ci && 
 <details>
 <summary>Screenshots of it working</summary>
 
-**Live app:** https://prototype-six-eta-95.vercel.app. It starts on the Collector map with six pending Liwa farm requests and one completed load.
+**Live app:** https://tatweer.saifmb.com. It starts on the Collector map with six pending Liwa farm requests and one completed load.
 
 **One load, step by step:**
 
@@ -214,7 +214,7 @@ The live app, the Arabic and English interface, the real Liwa map, the route cos
 
 | Live and working | Simulated or sample data |
 | --- | --- |
-| Live site at https://prototype-six-eta-95.vercel.app, Arabic first, with English | **The farms.** The seven requests (DF-101 to DF-107) are sample farms placed at real Liwa coordinates. |
+| Live site at https://tatweer.saifmb.com, Arabic first, with English | **The farms.** The seven requests (DF-101 to DF-107) are sample farms placed at real Liwa coordinates. |
 | Real Liwa GPS coordinates on OpenStreetMap, with Haversine road distances | **The buy-orders.** Tadweer's Liwa Compost Plant, DesertBoard and a UAE perfume packaging pilot appear as example buyers. Their tonnages, prices and deadlines are sample figures. None of them is a signed partner. |
 | Route grouping, stop ordering and route cost calculations | **Cost rates.** Fuel at AED 1.2/km, a driver at AED 85 and truck overhead at AED 65 per trip are illustrative. |
 | Grade matching between piles and buy-orders, and live order fulfilment | **WhatsApp.** The confirmation and reminder are previews you can copy. No message is sent. |
